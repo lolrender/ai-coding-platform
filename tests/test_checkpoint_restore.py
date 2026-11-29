@@ -282,7 +282,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
 
         self.assertEqual(stale.status, 409)
         self.assertEqual(stale.json()["error"]["code"], "checkpoint_ref_mismatch")
-        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\n")
         self.assertEqual(len(self.harness.request("GET", self.collection_url).json()["checkpoints"]), 1)
 
     def test_preview_payload_is_bound_to_one_time_token(self) -> None:
