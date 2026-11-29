@@ -709,8 +709,12 @@ class CheckpointService:
                 if ref_created:
                     try:
                         self._run(canonical, ["update-ref", "-d", "--no-deref", ref_name, checkpoint_commit])
-                    except Exception:
-                        pass
+                    except Exception as cleanup_error:
+                        raise AppError(
+                            500,
+                            "checkpoint_cleanup_required",
+                            "Checkpoint creation failed and its hidden Git reference could not be removed.",
+                        ) from cleanup_error
                 raise
             finally:
                 os.close(root_fd)
@@ -785,6 +789,14 @@ class CheckpointService:
             or _valid_oid(ref_result.stdout, row["object_format"]) != row["checkpoint_commit_sha"]
         ):
             raise AppError(409, "checkpoint_ref_mismatch", "The checkpoint Git reference no longer matches its stored metadata.")
+
+        object_type = self.runner.run(
+            root,
+            ["cat-file", "-t", row["checkpoint_commit_sha"]],
+            max_bytes=32,
+        )
+        if object_type.returncode != 0 or object_type.truncated or object_type.stdout.strip() != b"commit":
+            raise AppError(409, "checkpoint_object_invalid", "The checkpoint reference does not point to a commit object.")
 
         commit_result = self.runner.run(
             root,
