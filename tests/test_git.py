@@ -254,6 +254,36 @@ class TestGitEnvironmentIsolation(BaseGitTest):
             self.assertNotIn(k, env)
 
 
+
+    def test_commit_tree_uses_fixed_synthetic_identity_and_timestamp(self):
+        runner = git_service.GitRunner(self.cfg)
+        with isolated_env():
+            with TempGitRepo() as repo:
+                repo.init()
+                with tempfile.TemporaryFile() as tree_input:
+                    tree_input.seek(0)
+                    tree_result = runner.run(repo.project, ["mktree", "-z"], stdin_fd=tree_input.fileno())
+                self.assertEqual(tree_result.returncode, 0, tree_result.stderr.decode("utf-8", "replace"))
+                timestamp = 1_700_000_000
+                result = runner.run(
+                    repo.project,
+                    ["commit-tree", tree_result.stdout.strip().decode("ascii"), "-m", "synthetic checkpoint"],
+                    commit_timestamp=timestamp,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+                commit = runner.run(repo.project, ["cat-file", "-p", result.stdout.strip().decode("ascii")])
+                decoded = commit.stdout.decode("utf-8")
+                self.assertIn("author AI Coding Platform <noreply@localhost> 1700000000 +0000", decoded)
+                self.assertIn("committer AI Coding Platform <noreply@localhost> 1700000000 +0000", decoded)
+
+    def test_commit_timestamp_rejects_invalid_values(self):
+        runner = git_service.GitRunner(self.cfg)
+        for timestamp in (True, -1, 253402300800, "1700000000"):
+            with self.subTest(timestamp=timestamp):
+                with self.assertRaises(AppError) as ctx:
+                    runner.run(Path(self.temp_dir), ["version"], commit_timestamp=timestamp)
+                self.assertEqual(ctx.exception.code, "invalid_git_timestamp")
+
 class TestGitRunnerStdin(BaseGitTest):
     def test_hash_object_consumes_supervised_stdin_as_raw_bytes(self):
         runner = git_service.GitRunner(self.cfg)

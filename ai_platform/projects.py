@@ -136,6 +136,8 @@ class ProjectStore:
                 raise AppError(404, "project_not_found", "The project is not registered.")
             if connection.execute("SELECT 1 FROM tasks WHERE project_id = ? LIMIT 1", (project_id,)).fetchone():
                 raise AppError(409, "project_has_tasks", "Projects with task history cannot be removed.")
+            if connection.execute("SELECT 1 FROM checkpoints WHERE project_id = ? LIMIT 1", (project_id,)).fetchone():
+                raise AppError(409, "project_has_checkpoints", "Projects with Git checkpoints cannot be removed.")
             connection.execute("DELETE FROM projects WHERE id = ?", (project_id,))
         return self._from_row(row)
 

@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class Database:
@@ -64,6 +64,12 @@ class Database:
                     connection.execute("BEGIN IMMEDIATE")
                 self._migrate_v1_to_v2(connection)
                 connection.execute("PRAGMA user_version = 2")
+                version = 2
+            if version == 2:
+                if not connection.in_transaction:
+                    connection.execute("BEGIN IMMEDIATE")
+                self._migrate_v2_to_v3(connection)
+                connection.execute("PRAGMA user_version = 3")
         try:
             os.chmod(self.path, 0o600)
         except OSError:
@@ -206,3 +212,27 @@ class Database:
         )
         for trigger in triggers:
             connection.execute(trigger)
+
+    @staticmethod
+    def _migrate_v2_to_v3(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """CREATE TABLE checkpoints (
+                id TEXT PRIMARY KEY CHECK(length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+                ref_name TEXT NOT NULL UNIQUE CHECK(ref_name GLOB 'refs/ai-platform/checkpoints/*'),
+                status TEXT NOT NULL CHECK(status IN ('complete', 'incomplete')),
+                created_at TEXT NOT NULL,
+                base_commit_sha TEXT,
+                base_tree_sha TEXT NOT NULL,
+                target_tree_sha TEXT NOT NULL,
+                checkpoint_commit_sha TEXT NOT NULL,
+                object_format TEXT NOT NULL CHECK(object_format IN ('sha1', 'sha256')),
+                file_count INTEGER NOT NULL CHECK(file_count >= 0),
+                byte_count INTEGER NOT NULL CHECK(byte_count >= 0),
+                manifest_json TEXT NOT NULL,
+                manifest_sha256 TEXT NOT NULL CHECK(length(manifest_sha256) = 64)
+            )"""
+        )
+        connection.execute(
+            "CREATE INDEX idx_checkpoints_project_created ON checkpoints(project_id, created_at DESC, id DESC)"
+        )
