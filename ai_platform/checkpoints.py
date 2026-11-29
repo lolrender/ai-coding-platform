@@ -10,7 +10,7 @@ import secrets
 import stat
 import tempfile
 import threading
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -223,11 +223,11 @@ class CheckpointService:
         unsupported: list[dict[str, str]] = []
         all_paths: list[str] = []
         gitlink_set = set(gitlinks)
-        queue: list[tuple[bytes, ...]] = [()]
+        queue: deque[tuple[bytes, ...]] = deque([()])
         seen_entries = 0
 
         while queue:
-            parts = queue.pop(0)
+            parts = queue.popleft()
             directory_fd = self._open_directory(root_fd, parts, directories)
             try:
                 try:
@@ -267,7 +267,7 @@ class CheckpointService:
                         unsupported.append(_unsupported(relative, "nested_git_metadata"))
                         continue
                     if stat.S_ISDIR(info.st_mode):
-                        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                        if info.st_uid != os.geteuid() or info.st_mode & (0o022 | _SPECIAL_BITS):
                             entries.append({
                                 "path_bytes": relative,
                                 "text_path": text_path,
@@ -469,11 +469,13 @@ class CheckpointService:
         files: list[dict[str, Any]],
         object_format: str,
     ) -> str:
-        nodes: dict[tuple[bytes, ...], list[tuple[bytes, str, str]]] = {(): []}
+        nodes: dict[tuple[bytes, ...], list[tuple[bytes, str, str, bytes]]] = {(): []}
         for item in files:
             parts = item["path_bytes"]
             parent = parts[:-1]
-            nodes.setdefault(parent, []).append((parts[-1], "blob", item["blob_sha"]))
+            nodes.setdefault(parent, []).append(
+                (parts[-1], "blob", item["blob_sha"], item["mode"].encode("ascii"))
+            )
             for depth in range(1, len(parts)):
                 nodes.setdefault(parts[:depth], [])
 
@@ -482,15 +484,10 @@ class CheckpointService:
             entries = list(nodes[directory])
             for child, oid in tree_oids.items():
                 if len(child) == len(directory) + 1 and child[:-1] == directory:
-                    entries.append((child[-1], "tree", oid))
+                    entries.append((child[-1], "tree", oid, b"040000"))
             entries.sort(key=lambda value: value[0] + (b"/" if value[1] == "tree" else b"\0"))
             with tempfile.TemporaryFile(mode="w+b") as source:
-                for name, kind, oid in entries:
-                    mode = b"040000" if kind == "tree" else next(
-                        item["mode"].encode("ascii")
-                        for item in files
-                        if item["path_bytes"][:-1] == directory and item["path_bytes"][-1] == name
-                    )
+                for name, kind, oid, mode in entries:
                     source.write(mode + b" " + kind.encode("ascii") + b" " + oid.encode("ascii") + b"\t" + name + b"\0")
                 source.flush()
                 source.seek(0)
@@ -578,9 +575,15 @@ class CheckpointService:
                         continue
                     if info.st_size < 0 or byte_count + info.st_size > self.config.workspace_max_bytes:
                         raise AppError(413, "checkpoint_byte_limit", "The project exceeds the checkpoint byte limit.")
-                    hashed = self._read_and_hash_file(
-                        canonical, root_fd, item, directories, object_format
-                    )
+                    try:
+                        hashed = self._read_and_hash_file(
+                            canonical, root_fd, item, directories, object_format
+                        )
+                    except AppError as exc:
+                        if exc.code == "checkpoint_file_unsupported":
+                            unsupported.append(_unsupported(item["path_bytes"], "extended_attributes"))
+                            continue
+                        raise
                     byte_count += hashed["size"]
                     item["info_signature"] = _stat_signature(info)
                     prepared.append(hashed | {"info_signature": _stat_signature(info), "parts": item["parts"]})
@@ -735,6 +738,9 @@ class CheckpointService:
         ref_result = self.runner.run(root, ["rev-parse", "--verify", "--quiet", expected_ref])
         if ref_result.returncode != 0 or _valid_oid(ref_result.stdout, row["object_format"]) != row["checkpoint_commit_sha"]:
             raise AppError(409, "checkpoint_ref_mismatch", "The checkpoint Git reference no longer matches its stored metadata.")
+        object_type = self.runner.run(root, ["cat-file", "-t", row["checkpoint_commit_sha"]])
+        if object_type.returncode != 0 or object_type.stdout.strip() != b"commit":
+            raise AppError(409, "checkpoint_object_invalid", "The checkpoint reference does not point to a commit object.")
         return dict(row) | {
             "manifest": json.loads(row["manifest_json"]),
             "manifest_json": None,
