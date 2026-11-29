@@ -1200,6 +1200,7 @@ class CheckpointRestoreService:
                                 "files_may_have_changed": True,
                             })
                             break
+                    self._verify_root_identity(root, root_fd, root_identity)
                     repository_after = self._repository_state(root, payload["object_format"])
                     repository_preserved = (
                         repository_after["head"] == payload["head"]
@@ -1229,6 +1230,7 @@ class CheckpointRestoreService:
                                 "reason": "post_restore_verification_failed",
                                 "index_effect": item.get("index_effect"),
                             })
+                    self._verify_root_identity(root, root_fd, root_identity)
                     failed = any(item["status"] == "failed" for item in outcomes)
                     result = {
                         "status": "partial_failure" if failed else ("completed_with_skips" if any(item["status"] == "skipped_conflict" for item in outcomes) else "completed"),
