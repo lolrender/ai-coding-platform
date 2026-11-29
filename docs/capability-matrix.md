@@ -1,0 +1,74 @@
+# Provider capability matrix
+
+**Research date:** 2026-11-29  
+**Scope:** OpenCode only, first usable release  
+**Status:** Research complete for the documented v1 server surface; no live smoke test performed; M3 is not accepted.
+
+## Decision snapshot
+
+The repository's recorded target environment has OpenCode v1.19.4 installed. Keep the current adapter design on the v1 server API for now so the project does not silently switch runtimes or alter the user's installed setup. Treat v1.19.4 as a legacy compatibility target, not a current upstream recommendation.
+
+Upstream's release page lists v1.19.6 (2026-11-17) and v2.4.1 (2026-11-23). Maintainer responses state that v1 now receives only critical fixes and that active development is on v2, which is a separate implementation. Before any live M3 smoke test, make an explicit version decision: either test and pin the latest v1 patch that is compatible with the recorded v1 API, or plan a deliberate v2 adapter migration. Do not silently upgrade or claim v2 compatibility.
+
+## Documented v1 server surface
+
+The official v1 server documentation describes:
+
+- opencode serve --hostname 127.0.0.1 --port <port> as a headless HTTP server. Defaults are 127.0.0.1 and port 4096.
+- OPENCODE_SERVER_PASSWORD enables HTTP Basic authentication. The default username is opencode; OPENCODE_SERVER_USERNAME can override it.
+- GET /doc publishes the server's OpenAPI 3.1 specification. The adapter must validate the installed server's actual spec instead of assuming the current online spec is identical.
+- GET /global/health returns server health and version.
+- POST /session creates a session; GET /session/status reads session statuses.
+- POST /session/:id/prompt_async queues a prompt and returns 204 without waiting for the agent turn to finish.
+- GET /event streams server-sent events. Its first event is server.connected; session events include execution, message, tool, permission, and status activity.
+- GET /session/:id/message reads message history; GET /session/:id/diff reads the session diff.
+- POST /session/:id/abort requests cancellation.
+- POST /session/:id/permissions/:permissionID responds to a permission request.
+- GET /provider and GET /provider/auth expose provider and authentication-method metadata. The platform must not read, export, or log provider secrets.
+
+### Adapter consequences
+
+1. Launch only a private foreground server, explicitly bound to 127.0.0.1, with a platform-generated high-entropy password and an ephemeral available port.
+2. Never enable mDNS, remote access, wildcard binds, or browser CORS for the embedded server.
+3. Treat the prompt response as admission, not completion. Persist the platform run first, then correlate SSE events and reconcile after disconnect by querying session status and message history. Do not assume SSE is a durable event log.
+4. Translate native permission requests into the platform's default-deny approval records. Never auto-approve a command or file write merely because OpenCode labels it safe.
+5. Fetch native diffs for display, but keep platform checkpointing and workspace review as the authoritative recovery boundary.
+6. Verify the installed version and its live /doc schema at startup. Unknown versions, missing endpoints, and schema mismatches disable the adapter.
+
+## Security finding: no built-in sandbox
+
+OpenCode's own security documentation explicitly says the agent is not sandboxed. Its permission system is a user-experience control, not a security boundary. The agent can use shell, file, and web tools; OpenCode recommends a container or VM when true isolation is required.
+
+This is a hard M3 gate:
+
+- The platform must not treat OpenCode permission prompts as process isolation.
+- Do not launch real agent execution against a user's normal project until the platform has an independently verified isolation boundary for project files, credentials, child processes, listeners, and resource usage.
+- If the isolation primitives are unavailable or fail their startup probe, live execution remains disabled.
+- A local loopback bind and HTTP password protect the server API; they do not sandbox the agent or restrict what its tools can access.
+
+## Terms and data handling
+
+OpenCode's hosted-service terms distinguish OpenCode services from third-party models. When a third-party model is used, the model provider's own terms and data-retention policies govern the prompts and outputs sent to that provider. This repository does not claim that a provider account, subscription, or OAuth flow is approved for automated use. Before a live smoke test, record the selected provider, authentication mode, applicable provider terms, and data-handling constraints. Do not copy credentials into the platform database or task/event logs.
+
+## Go / no-go
+
+| Area | Finding | Status |
+|---|---|---|
+| v1 server API | Officially documented; installed schema still must be probed | Conditional |
+| Session lifecycle | Create, prompt async, status, message history, abort documented | Conditional |
+| Event stream | SSE documented; reconnect requires reconciliation | Conditional |
+| Permissions | Native request/reply documented; platform mapping and default-deny tests required | Conditional |
+| Authentication | Basic auth via OPENCODE_SERVER_PASSWORD documented | Conditional |
+| Version support | Recorded install is v1.19.4; upstream v1 is critical-fixes-only | Legacy target |
+| Process isolation | OpenCode explicitly provides no sandbox | **NO-GO** |
+| Live provider execution | No isolated smoke test has been run | **NO-GO** |
+
+M3 can proceed with fixture-based protocol work and a disabled-by-default process manager. M3 cannot be marked accepted, and real provider execution cannot be enabled, until the version decision, isolation gate, and opt-in live smoke test pass.
+
+## Sources
+
+- [OpenCode v1 server documentation](https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/v1/content/server.mdx)
+- [OpenCode security policy and threat model](https://github.com/anomalyco/opencode/blob/dev/SECURITY.md)
+- [OpenCode releases](https://github.com/anomalyco/opencode/releases)
+- [OpenCode changelog](https://opencode.ai/changelog?area=sdk%2Cterminal%2Ccore%2Cextensions&page=2)
+- [OpenCode terms of service](https://opencode.ai/legal/terms-of-service)
