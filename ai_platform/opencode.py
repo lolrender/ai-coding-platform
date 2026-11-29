@@ -59,6 +59,7 @@ class OpenCodeHTTPClient:
         username: str = "opencode",
         host: str = "127.0.0.1",
         timeout: float = 5.0,
+        stream_timeout: float = 30.0,
         max_response_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
         max_event_bytes: int = _DEFAULT_MAX_EVENT_BYTES,
     ) -> None:
@@ -76,6 +77,8 @@ class OpenCodeHTTPClient:
             raise ValueError("OpenCode Basic-auth password is invalid.")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("OpenCode timeout must be a positive finite number.")
+        if isinstance(stream_timeout, bool) or not isinstance(stream_timeout, (int, float)) or not math.isfinite(stream_timeout) or stream_timeout <= 0:
+            raise ValueError("OpenCode stream timeout must be a positive finite number.")
         if isinstance(max_response_bytes, bool) or not isinstance(max_response_bytes, int) or not 1 <= max_response_bytes <= 16 * 1024 * 1024:
             raise ValueError("OpenCode response limit is invalid.")
         if isinstance(max_event_bytes, bool) or not isinstance(max_event_bytes, int) or not 1 <= max_event_bytes <= 4 * 1024 * 1024:
@@ -84,6 +87,7 @@ class OpenCodeHTTPClient:
         self.host = str(address)
         self.port = port
         self.timeout = float(timeout)
+        self.stream_timeout = float(stream_timeout)
         self.max_response_bytes = max_response_bytes
         self.max_event_bytes = max_event_bytes
         credentials = f"{username}:{password}".encode("utf-8")
@@ -138,7 +142,8 @@ class OpenCodeHTTPClient:
         if stream:
             headers["Accept"] = "text/event-stream"
 
-        connection = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+        request_timeout = self.stream_timeout if stream else self.timeout
+        connection = http.client.HTTPConnection(self.host, self.port, timeout=request_timeout)
         try:
             connection.request(method, path, body=encoded, headers=headers)
             response = connection.getresponse()
