@@ -92,6 +92,26 @@ class CheckpointService:
         self.runner = git_service.GitRunner(config)
         self._locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
 
+    def _check_quota(self, project_id: str, byte_count: int = 0) -> None:
+        with self.database.connect() as connection:
+            usage = connection.execute(
+                """SELECT
+                       COUNT(*) AS total_count,
+                       COALESCE(SUM(byte_count), 0) AS total_bytes,
+                       COALESCE(SUM(CASE WHEN project_id = ? THEN 1 ELSE 0 END), 0) AS project_count,
+                       COALESCE(SUM(CASE WHEN project_id = ? THEN byte_count ELSE 0 END), 0) AS project_bytes
+                   FROM checkpoints""",
+                (project_id, project_id),
+            ).fetchone()
+        if usage["total_count"] >= self.config.checkpoint_max_total:
+            raise AppError(429, "checkpoint_count_limit", "The platform checkpoint count limit has been reached.")
+        if usage["project_count"] >= self.config.checkpoint_max_per_project:
+            raise AppError(429, "checkpoint_project_count_limit", "This project has reached its checkpoint count limit.")
+        if usage["total_bytes"] + byte_count > self.config.checkpoint_max_total_bytes:
+            raise AppError(429, "checkpoint_storage_limit", "The platform checkpoint storage limit has been reached.")
+        if usage["project_bytes"] + byte_count > self.config.checkpoint_max_project_bytes:
+            raise AppError(429, "checkpoint_project_storage_limit", "This project has reached its checkpoint storage limit.")
+
     def _run(
         self,
         root: Path,
@@ -644,6 +664,8 @@ class CheckpointService:
     def create(self, project_id: str) -> dict[str, Any]:
         project = self.projects.require(project_id)
         with self._locks[project_id]:
+            # Reject already exhausted quotas before walking or hashing the project.
+            self._check_quota(project_id)
             root = Path(project.path)
             try:
                 canonical = root.resolve(strict=True)
@@ -701,6 +723,9 @@ class CheckpointService:
                     byte_count += hashed["size"]
                     item["info_signature"] = _stat_signature(info)
                     prepared.append(hashed | {"info_signature": _stat_signature(info), "parts": item["parts"]})
+
+                # Check the measured snapshot size before writing any Git objects.
+                self._check_quota(project_id, byte_count)
 
                 # Revalidate every enumerated directory and every captured file path before publishing a ref.
                 self._revalidate_tree(canonical, root_fd, root_signature, directories, prepared)
