@@ -430,6 +430,20 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(recovery["status"], "complete")
         self.assertEqual((self.root / "tracked.txt").read_bytes(), b"checkpoint version\\n")
 
+    def test_cleanup_does_not_remove_replaced_parent_directory(self) -> None:
+        original = self.root / "temporary-parent"
+        original.mkdir()
+        identity = original.stat()
+        original.rmdir()
+        replacement = self.root / "temporary-parent"
+        replacement.mkdir()
+        parent_fd = os.open(self.root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        self.harness.server.checkpoint_restore._cleanup_created_directories(
+            [(parent_fd, "temporary-parent", identity.st_dev, identity.st_ino, "temporary-parent")],
+            remove=True,
+        )
+        self.assertTrue(replacement.is_dir())
+
     def test_failed_temp_write_cleans_restore_temporary_file(self) -> None:
         self.reset_worktree_to_base()
         preview = self.preview(["tracked.txt"])
