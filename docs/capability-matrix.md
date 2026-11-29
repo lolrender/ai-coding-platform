@@ -46,12 +46,26 @@ This is a hard M3 gate:
 - If the isolation primitives are unavailable or fail their startup probe, live execution remains disabled.
 - A local loopback bind and HTTP password protect the server API; they do not sandbox the agent or restrict what its tools can access.
 
+### Pinned v1.19.4 API contract findings
+
+The v1.19.4 source contract differs from some newer API documentation:
+
+- GET /agent returns agent information and permission rules; it does not expose an effective tool map.
+- GET /experimental/tool/ids returns the registered tool IDs.
+- POST /session/:id/prompt_async accepts an agent name and a boolean tools map. The server converts that map into per-session permission rules; the permission evaluator uses the last matching rule.
+- GET /mcp reports MCP server status. The platform must require its own remote MCP server to be connected.
+- POST /session/:id/permissions/:permissionID uses a response field. The platform client restricts replies to once or reject and never sends persistent approval.
+- GET /event sends JSON event envelopes containing id, type, and properties; the server also emits connected and heartbeat events.
+
+These contracts are fixture-tested in the adapter work. A live v1.19.4 smoke test remains pending and must fail closed on any schema mismatch.
+
 ### Candidate constrained-tool architecture (not yet verified)
 
 A safer M3 design may keep the OpenCode server away from the project tree and expose only a remote HTTP MCP server owned by the platform:
 
 - Run OpenCode in a bubblewrap/Landlock environment with a private working directory and only its required runtime/configuration mounted.
-- Disable built-in shell, file, web, LSP, plugin, and local-MCP capabilities. At startup, query the server's agent/tool catalog and refuse to submit prompts if any unapproved built-in tool remains.
+- Configure the default agent with a final wildcard deny rule. For every prompt, query /experimental/tool/ids and send an explicit tool allow/deny map that permits only the platform MCP tools. The v1 server may still expose built-in tool schemas to the model; its permission service must deny their execution. These rules are not an OS sandbox.
+- Disable Code Mode, local stdio MCP, plugins, LSP, and child-process tools where supported, then verify the effective configuration against the pinned server version. Do not rely on permission settings as a security boundary.
 - Expose only a remote HTTP MCP endpoint from the platform, authenticated with a per-run random token. The platform MCP server must enforce project/workspace boundaries, default-deny approvals, and bounded request/response sizes.
 - Do not launch a local stdio MCP command from OpenCode, because that would create another child process in the provider process's security context.
 - Treat the MCP server as an application capability boundary, not a replacement for OS isolation. Verify the exact v1.19.4 configuration behavior and tool catalog with fixtures and a local smoke test before relying on it.
