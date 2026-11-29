@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .opencode import OpenCodeError, OpenCodeHealth, OpenCodeHTTPClient
+from .opencode_sandbox import SandboxUnavailable, build_filesystem_sandbox_command, build_sandbox_environment
 
 
 class OpenCodeRuntimeError(Exception):
@@ -38,14 +39,14 @@ class OpenCodeRuntime:
     """Supervise one OpenCode server through an independent crash guardian.
 
     The guardian detects control-channel EOF and terminates the server process
-    group after an application crash. This is process lifecycle plumbing, not
-    an OS sandbox. The supplied
-    workspace is the child working directory; this class does not restrict
-    filesystem access, network access, child-process behavior, or resources.
+    group after an application crash. OpenCode is launched through a required
+    Bubblewrap filesystem sandbox. Network isolation, provider-credential
+    separation, and hard resource limits are not provided by this runtime.
     """
 
     max_output_bytes: int = 64 * 1024
     termination_grace_seconds: float = 2.0
+    bwrap_path: str | os.PathLike[str] | None = None
     _process: subprocess.Popen[bytes] | None = field(default=None, init=False, repr=False)
     _temporary: tempfile.TemporaryDirectory[str] | None = field(default=None, init=False, repr=False)
     _password: str | None = field(default=None, init=False, repr=False)
@@ -134,26 +135,21 @@ class OpenCodeRuntime:
 
             password = secrets.token_urlsafe(32)
             port = self._available_loopback_port()
-            environment = {
-                "PATH": os.defpath,
-                "HOME": str(home),
-                "XDG_CONFIG_HOME": str(config),
-                "XDG_DATA_HOME": str(data),
-                "XDG_STATE_HOME": str(state),
-                "TMPDIR": str(temp),
-                "LANG": "C.UTF-8",
-                "LC_ALL": "C.UTF-8",
-                "OPENCODE_SERVER_USERNAME": "opencode",
-                "OPENCODE_SERVER_PASSWORD": password,
-            }
-            command = [
-                str(binary),
-                "serve",
-                "--hostname",
-                "127.0.0.1",
-                "--port",
-                str(port),
-            ]
+            arguments = ["serve", "--hostname", "127.0.0.1", "--port", str(port)]
+            try:
+                command = build_filesystem_sandbox_command(
+                    bwrap=self.bwrap_path,
+                    executable=binary,
+                    arguments=arguments,
+                    workspace=working_directory,
+                    runtime_root=root,
+                )
+                environment = build_sandbox_environment(username="opencode", password=password)
+            except SandboxUnavailable as exc:
+                temporary.cleanup()
+                raise OpenCodeRuntimeError(
+                    "OpenCode filesystem sandbox could not be established; refusing unsandboxed startup."
+                ) from exc
             guardian_path = Path(__file__).with_name("_opencode_guardian.py")
             status_read, status_write = os.pipe()
             try:

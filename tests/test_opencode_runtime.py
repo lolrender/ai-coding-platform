@@ -40,9 +40,25 @@ class OpenCodeRuntimeTests(unittest.TestCase):
     def _write_executable(self, source: str) -> None:
         self.executable.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
         self.executable.chmod(self.executable.stat().st_mode | stat.S_IXUSR)
+        self.fake_bwrap = self.root / "fake-bwrap"
+        self.fake_bwrap.write_text(
+            f"#!{sys.executable}\\n"
+            "import os, sys\\n"
+            "args = sys.argv[1:]\\n"
+            "target = args[args.index('--') + 1]\\n"
+            "if target == '/opt/ai-platform/opencode':\\n"
+            "    index = args.index('--ro-bind')\\n"
+            "    target = args[index + 1]\\n"
+            "os.execvpe(target, [target, *args[args.index('--') + 2:]], os.environ)\\n",
+            encoding="utf-8",
+        )
+        self.fake_bwrap.chmod(0o700)
+
+    def make_runtime(self, **kwargs) -> OpenCodeRuntime:
+        return OpenCodeRuntime(bwrap_path=self.fake_bwrap, **kwargs)
 
     def test_launch_uses_loopback_ephemeral_port_and_scrubbed_environment(self) -> None:
-        runtime = OpenCodeRuntime()
+        runtime = self.make_runtime()
         try:
             started = runtime.start(self.executable, self.workspace)
             self.assertGreater(started.port, 0)
@@ -78,7 +94,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "import json, os, sys\n"
             "from pathlib import Path\n"
             "from ai_platform.opencode_runtime import OpenCodeRuntime\n"
-            "runtime = OpenCodeRuntime(termination_grace_seconds=0.1)\n"
+            "runtime = self.make_runtime(termination_grace_seconds=0.1)\n"
             "started = runtime.start(" + repr(str(self.executable)) + ", "
             + repr(str(self.workspace)) + ")\n"
             "Path(" + repr(str(pid_file)) + ").write_text(json.dumps({"
@@ -140,7 +156,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "HTTPServer(('127.0.0.1', port), Handler).serve_forever()\n"
         )
         self._write_executable(source)
-        runtime = OpenCodeRuntime()
+        runtime = self.make_runtime()
         try:
             runtime.start(self.executable, self.workspace)
             health = runtime.wait_until_ready(timeout=3, poll_interval=0.02)
@@ -150,7 +166,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             runtime.close()
 
     def test_wait_until_ready_fails_when_process_exits_early(self) -> None:
-        runtime = OpenCodeRuntime()
+        runtime = self.make_runtime()
         try:
             runtime.start(self.executable, self.workspace)
             with self.assertRaisesRegex(OpenCodeRuntimeError, "exited before becoming ready"):
@@ -159,7 +175,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             runtime.close()
 
     def test_wait_until_ready_enforces_deadline(self) -> None:
-        runtime = OpenCodeRuntime()
+        runtime = self.make_runtime()
         try:
             runtime.start(self.executable, self.workspace)
             with self.assertRaisesRegex(OpenCodeRuntimeError, "readiness deadline"):
@@ -168,7 +184,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             runtime.close()
 
     def test_wait_until_ready_validates_time_limits(self) -> None:
-        runtime = OpenCodeRuntime()
+        runtime = self.make_runtime()
         for kwargs in (
             {"timeout": True},
             {"timeout": float("inf")},
@@ -186,7 +202,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "sys.stderr.write('B' * 8192)\n"
             "sys.stdout.flush(); sys.stderr.flush()\n"
         )
-        runtime = OpenCodeRuntime(max_output_bytes=128)
+        runtime = self.make_runtime(max_output_bytes=128)
         try:
             runtime.start(self.executable, self.workspace)
             snapshot = runtime.wait(timeout=5)
@@ -199,7 +215,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
 
     def test_stop_terminates_the_process_group(self) -> None:
         self._write_executable("import time\ntime.sleep(60)\n")
-        runtime = OpenCodeRuntime(termination_grace_seconds=0.1)
+        runtime = self.make_runtime(termination_grace_seconds=0.1)
         try:
             started = runtime.start(self.executable, self.workspace)
             stopped = runtime.stop()
@@ -228,7 +244,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "time.sleep(60)\n"
         )
         self._write_executable(parent_source)
-        runtime = OpenCodeRuntime(termination_grace_seconds=0.1)
+        runtime = self.make_runtime(termination_grace_seconds=0.1)
         try:
             runtime.start(self.executable, self.workspace)
             import time
@@ -258,7 +274,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "import os\n"
             "print(os.environ['OPENCODE_SERVER_PASSWORD'], flush=True)\n"
         )
-        runtime = OpenCodeRuntime()
+        runtime = self.make_runtime()
         try:
             runtime.start(self.executable, self.workspace)
             snapshot = runtime.wait(timeout=5)
@@ -268,7 +284,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             runtime.close()
 
     def test_rejects_symlinked_or_invalid_paths(self) -> None:
-        runtime = OpenCodeRuntime()
+        runtime = self.make_runtime()
         with self.assertRaises(OpenCodeRuntimeError):
             runtime.start("relative/opencode", self.workspace)
         with self.assertRaises(OpenCodeRuntimeError):
@@ -283,8 +299,17 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             runtime.start(executable_link, self.workspace)
         runtime.close()
 
+    def test_runtime_refuses_to_start_without_bubblewrap(self) -> None:
+        runtime = OpenCodeRuntime(bwrap_path=self.root / "missing-bwrap")
+        try:
+            with self.assertRaisesRegex(OpenCodeRuntimeError, "refusing unsandboxed startup"):
+                runtime.start(self.executable, self.workspace)
+            self.assertIsNone(runtime._process)
+        finally:
+            runtime.close()
+
     def test_runtime_cannot_be_restarted_or_reused_after_close(self) -> None:
-        runtime = OpenCodeRuntime()
+        runtime = self.make_runtime()
         runtime.start(self.executable, self.workspace)
         with self.assertRaises(OpenCodeRuntimeError):
             runtime.start(self.executable, self.workspace)

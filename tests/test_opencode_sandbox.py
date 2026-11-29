@@ -45,6 +45,7 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
         command = self.build(executable, ["--version"])
         joined = "\n".join(command)
         self.assertIn("--die-with-parent", command)
+        self.assertNotIn("--new-session", command)
         self.assertIn("--unshare-pid", command)
         self.assertIn("--unshare-ipc", command)
         self.assertIn("--unshare-uts", command)

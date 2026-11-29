@@ -45,7 +45,7 @@ def _directory(value: str | os.PathLike[str], label: str) -> Path:
 
 def build_filesystem_sandbox_command(
     *,
-    bwrap: str | os.PathLike[str],
+    bwrap: str | os.PathLike[str] | None,
     executable: str | os.PathLike[str],
     arguments: list[str],
     workspace: str | os.PathLike[str],
@@ -102,7 +102,6 @@ def build_filesystem_sandbox_command(
     command = [
         str(bwrap_path),
         "--die-with-parent",
-        "--new-session",
         "--unshare-pid",
         "--unshare-ipc",
         "--unshare-uts",
