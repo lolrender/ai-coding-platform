@@ -368,6 +368,7 @@ class CheckpointService:
         directories: dict[tuple[bytes, ...], tuple[int, ...]],
         spool_directory: Path,
         spool_index: int,
+        object_format: str,
     ) -> dict[str, Any]:
         parts: tuple[bytes, ...] = item["parts"]
         parent_fd = self._open_directory(root_fd, parts[:-1], directories)
@@ -406,6 +407,8 @@ class CheckpointService:
             )
             spool_created = True
             digest = hashlib.sha256()
+            git_digest = hashlib.new(object_format)
+            git_digest.update(b"blob " + str(before_fd.st_size).encode("ascii") + b"\\0")
             total = 0
             while True:
                 chunk = os.read(file_fd, _CHUNK)
@@ -415,6 +418,7 @@ class CheckpointService:
                 if total > self.config.workspace_max_bytes:
                     raise AppError(413, "checkpoint_byte_limit", "The project exceeds the checkpoint byte limit.")
                 digest.update(chunk)
+                git_digest.update(chunk)
                 view = memoryview(chunk)
                 while view:
                     written = os.write(spool_fd, view)
@@ -433,6 +437,7 @@ class CheckpointService:
                 "path_bytes": parts,
                 "mode": mode,
                 "spool_path": str(spool_path),
+                "expected_blob_sha": git_digest.hexdigest(),
                 "size": total,
                 "sha256": digest.hexdigest(),
             }
@@ -476,7 +481,10 @@ class CheckpointService:
         if len(object_ids) != len(files):
             raise AppError(503, "checkpoint_blob_batch_failed", "Git did not return one object identifier for every checkpoint file.")
         for item, object_id in zip(files, object_ids):
-            item["blob_sha"] = _valid_oid(object_id, object_format)
+            actual_oid = _valid_oid(object_id, object_format)
+            if actual_oid != item["expected_blob_sha"]:
+                raise AppError(409, "checkpoint_spool_changed", "A private checkpoint input changed before Git stored it.")
+            item["blob_sha"] = actual_oid
 
 
     def _revalidate_tree(
@@ -651,7 +659,7 @@ class CheckpointService:
                         raise AppError(413, "checkpoint_byte_limit", "The project exceeds the checkpoint byte limit.")
                     try:
                         hashed = self._read_and_hash_file(
-                            root_fd, item, directories, spool_directory, len(prepared)
+                            root_fd, item, directories, spool_directory, len(prepared), object_format
                         )
                     except AppError as exc:
                         if exc.code == "checkpoint_file_unsupported":
