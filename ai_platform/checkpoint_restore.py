@@ -811,6 +811,8 @@ class CheckpointRestoreService:
         current, _ = self._capture_path(root_fd, path, object_format, include_data=False)
         if current != expected:
             raise AppError(409, "restore_path_stale", "An affected path changed immediately before restore.", {"path": path})
+        if target is None and current.get("kind") == "absent":
+            return {"path": path, "status": "already_target", "action": "delete"}
         parts = relative_parts(path, self.config.max_path_length)
         created_directories: list[tuple[int, str]] = []
         if target is not None and current.get("kind") == "absent" and current.get("missing_parents"):
