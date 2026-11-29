@@ -95,28 +95,21 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
         with self.assertRaises(SandboxUnavailable):
             self.build(Path("/usr/bin/true").resolve(), [])
 
-    @unittest.skipUnless(shutil.which("bwrap") and Path("/usr/bin/python3").exists(),
-                         "bubblewrap and system Python are required for the Linux integration test")
+    @unittest.skipUnless(shutil.which("bwrap") and Path("/usr/bin/dash").exists(),
+                         "bubblewrap and system dash are required for the Linux integration test")
     def test_linux_sandbox_hides_host_paths_and_allows_workspace_writes(self) -> None:
         host_secret = self.root / "host-only-secret.txt"
         host_secret.write_text("must not be visible", encoding="utf-8")
-        python = Path("/usr/bin/python3").resolve(strict=True)
-        script = "\n".join([
-            "from pathlib import Path",
-            f"secret = Path({str(host_secret)!r})",
-            "assert not secret.exists(), 'host temporary path leaked'",
-            "assert Path('/workspace').is_dir()",
-            "assert Path.home() == Path('/run/ai-platform/home')",
-            "Path('/workspace/sandbox-proof.txt').write_text('workspace writable')",
-            "try:",
-            "    Path('/usr/share/ai-platform-write-probe').write_text('no')",
-            "except OSError:",
-            "    pass",
-            "else:",
-            "    raise AssertionError('system tree is writable')",
-        ])
+        shell = Path("/usr/bin/dash").resolve(strict=True)
+        script = (
+            f"test ! -e {str(host_secret)!r} && "
+            "test -d /workspace && "
+            "test \"$HOME\" = /run/ai-platform/home && "
+            "printf 'workspace writable' > /workspace/sandbox-proof.txt && "
+            "if touch /usr/share/ai-platform-write-probe 2>/dev/null; then exit 9; fi"
+        )
         command = build_filesystem_sandbox_command(
-            bwrap=resolve_bwrap(), executable=python, arguments=["-c", script],
+            bwrap=resolve_bwrap(), executable=shell, arguments=["-c", script],
             workspace=self.workspace, runtime_root=self.runtime,
         )
         environment = build_sandbox_environment(username="opencode", password="test-secret-not-for-logs")
