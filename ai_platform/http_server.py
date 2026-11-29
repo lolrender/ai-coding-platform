@@ -34,7 +34,11 @@ PROJECT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})(?:/(files|file|open))
 FILE_STAT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/file/stat$")
 GIT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/git/(status|log|diff)$")
 PROJECT_TASKS_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/tasks$")
+WORKSPACE_CREATE_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces$")
 WORKSPACE_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})$")
+WORKSPACE_REVIEW_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})/review$")
+WORKSPACE_APPLY_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})/apply$")
+WORKSPACE_FINALIZE_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})/finalize$")
 WORKSPACE_CHANGES_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})/changes$")
 WORKSPACE_RECOVERY_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})/recovery$")
 TASK_ROUTE = re.compile(r"^/api/tasks/([0-9a-f]{32})$")
@@ -326,12 +330,58 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._handle_git(project_id, gsub)
             return
 
+        workspace_create = WORKSPACE_CREATE_ROUTE.match(path)
+        if workspace_create:
+            if method != "POST":
+                raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
+            self._require_origin()
+            self._require_auth()
+            self._require_csrf()
+            self._handle_workspace_create(workspace_create.group(1))
+            return
+
+        workspace_review = WORKSPACE_REVIEW_ROUTE.match(path)
+        if workspace_review:
+            if method != "POST":
+                raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
+            self._require_origin()
+            self._require_auth()
+            self._require_csrf()
+            self._handle_workspace_review(*workspace_review.groups())
+            return
+
+        workspace_apply = WORKSPACE_APPLY_ROUTE.match(path)
+        if workspace_apply:
+            if method != "POST":
+                raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
+            self._require_origin()
+            self._require_auth()
+            self._require_csrf()
+            self._handle_workspace_apply(*workspace_apply.groups())
+            return
+
+        workspace_finalize = WORKSPACE_FINALIZE_ROUTE.match(path)
+        if workspace_finalize:
+            if method != "POST":
+                raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
+            self._require_origin()
+            self._require_auth()
+            self._require_csrf()
+            self._handle_workspace_finalize(*workspace_finalize.groups())
+            return
+
         workspace_route = WORKSPACE_ROUTE.match(path)
         if workspace_route:
             project_id, run_id = workspace_route.groups()
             if method == "GET":
                 self._require_auth()
                 self._handle_workspace_get(project_id, run_id)
+                return
+            if method == "DELETE":
+                self._require_origin()
+                self._require_auth()
+                self._require_csrf()
+                self._handle_workspace_discard(project_id, run_id)
                 return
             raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
 
@@ -706,6 +756,52 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, res)
             return
         raise AppError(404, "not_found", "The requested resource was not found.")
+
+    def _handle_workspace_create(self, project_id: str) -> None:
+        self._reject_unknown_query(set())
+        payload = self._read_json()
+        run_id = payload.get("run_id")
+        if set(payload) != {"run_id"} or not isinstance(run_id, str) or re.fullmatch(r"[0-9a-f]{32}", run_id) is None:
+            raise AppError(400, "invalid_workspace", "The workspace body must contain only a valid run_id.")
+        workspace = self.server.workspaces.create_workspace(project_id, run_id)
+        self._send_json(201, workspace)
+
+    def _handle_workspace_review(self, project_id: str, run_id: str) -> None:
+        self._reject_unknown_query(set())
+        payload = self._read_json()
+        if payload:
+            raise AppError(400, "invalid_workspace_review", "The review body must be an empty JSON object.")
+        review = self.server.workspaces.review_changes(project_id, run_id)
+        self._send_json(200, review)
+
+    def _handle_workspace_apply(self, project_id: str, run_id: str) -> None:
+        self._reject_unknown_query(set())
+        payload = self._read_json()
+        if set(payload) != {"review_id", "selected_paths"}:
+            raise AppError(400, "invalid_workspace_apply", "The apply body must contain only review_id and selected_paths.")
+        result = self.server.workspaces.apply_changes(
+            project_id, run_id, payload["review_id"], payload["selected_paths"]
+        )
+        self._send_json(200, result)
+
+    def _handle_workspace_finalize(self, project_id: str, run_id: str) -> None:
+        self._reject_unknown_query(set())
+        payload = self._read_json()
+        allowed = {"acknowledge_uncertain", "acknowledge_backup_loss"}
+        if set(payload) - allowed:
+            raise AppError(400, "invalid_workspace_finalize", "The finalize body contains unsupported fields.")
+        result = self.server.workspaces.finalize_recovery(
+            project_id,
+            run_id,
+            acknowledge_uncertain=payload.get("acknowledge_uncertain"),
+            acknowledge_backup_loss=payload.get("acknowledge_backup_loss"),
+        )
+        self._send_json(200, result)
+
+    def _handle_workspace_discard(self, project_id: str, run_id: str) -> None:
+        self._reject_unknown_query(set())
+        result = self.server.workspaces.discard_workspace(project_id, run_id)
+        self._send_json(200, result)
 
     def _handle_workspace_get(self, project_id: str, run_id: str) -> None:
         self._reject_unknown_query(set())

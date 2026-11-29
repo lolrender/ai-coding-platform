@@ -777,6 +777,10 @@ class WorkspaceHttpTests(unittest.TestCase):
         # Use the harness's server workspace service directly
         return self.harness.server.workspaces.create_workspace(self.project_id, self.run_id)
 
+    def workspace_content_path(self) -> Path:
+        return Path(self.harness.server.workspaces.workspace_root) / self.project_id / self.run_id / "content"
+
+
     def test_workspace_get_requires_auth(self) -> None:
         self.create_workspace()
         with ServerHarness() as harness:
@@ -1003,6 +1007,176 @@ class WorkspaceHttpTests(unittest.TestCase):
         self.assertFalse(payload["backups"]["file.txt"]["available"])
         self.assertIn("file.txt", payload["paths_backup_issues"])
         self.assertTrue(payload["manual_recovery_required"])
+
+
+    def test_workspace_create_route_success(self) -> None:
+        response = self.harness.request(
+            "POST", f"/api/projects/{self.project_id}/workspaces", body={"run_id": self.run_id}
+        )
+        self.assertEqual(response.status, 201, response.text)
+        payload = response.json()
+        self.assertEqual(payload["project_id"], self.project_id)
+        self.assertEqual(payload["run_id"], self.run_id)
+        self.assertEqual(payload["state"], "ready")
+
+    def test_workspace_create_route_rejects_invalid_body(self) -> None:
+        for body in ({}, {"run_id": "bad"}, {"run_id": self.run_id, "extra": True}, {"run_id": 7}):
+            with self.subTest(body=body):
+                response = self.harness.request(
+                    "POST", f"/api/projects/{self.project_id}/workspaces", body=body
+                )
+                self.assertEqual(response.status, 400, response.text)
+                self.assertEqual(response.json()["error"]["code"], "invalid_workspace")
+
+    def test_workspace_create_route_duplicate(self) -> None:
+        path = f"/api/projects/{self.project_id}/workspaces"
+        first = self.harness.request("POST", path, body={"run_id": self.run_id})
+        second = self.harness.request("POST", path, body={"run_id": self.run_id})
+        self.assertEqual(first.status, 201, first.text)
+        self.assertEqual(second.status, 409, second.text)
+        self.assertEqual(second.json()["error"]["code"], "workspace_exists")
+
+    def test_workspace_review_route_success(self) -> None:
+        self.create_workspace()
+        self.workspace_content_path().joinpath("original.txt").write_text("reviewed")
+        response = self.harness.request(
+            "POST",
+            f"/api/projects/{self.project_id}/workspaces/{self.run_id}/review",
+            body={},
+        )
+        self.assertEqual(response.status, 200, response.text)
+        payload = response.json()
+        self.assertTrue(payload["review_id"])
+        self.assertIn("original.txt", {item["path"] for item in payload["changes"]["modified"]})
+
+    def test_workspace_review_route_rejects_nonempty_body(self) -> None:
+        self.create_workspace()
+        response = self.harness.request(
+            "POST",
+            f"/api/projects/{self.project_id}/workspaces/{self.run_id}/review",
+            body={"unexpected": True},
+        )
+        self.assertEqual(response.status, 400)
+        self.assertEqual(response.json()["error"]["code"], "invalid_workspace_review")
+
+    def test_workspace_apply_route_success(self) -> None:
+        self.create_workspace()
+        self.workspace_content_path().joinpath("original.txt").write_text("approved")
+        review = self.harness.request(
+            "POST",
+            f"/api/projects/{self.project_id}/workspaces/{self.run_id}/review",
+            body={},
+        )
+        self.assertEqual(review.status, 200, review.text)
+        response = self.harness.request(
+            "POST",
+            f"/api/projects/{self.project_id}/workspaces/{self.run_id}/apply",
+            body={"review_id": review.json()["review_id"], "selected_paths": ["original.txt"]},
+        )
+        self.assertEqual(response.status, 200, response.text)
+        self.assertIn("original.txt", response.json()["paths_applied"])
+        self.assertEqual((self.project_root / "original.txt").read_text(), "approved")
+
+    def test_workspace_apply_route_rejects_invalid_body_shape(self) -> None:
+        self.create_workspace()
+        response = self.harness.request(
+            "POST",
+            f"/api/projects/{self.project_id}/workspaces/{self.run_id}/apply",
+            body={"review_id": "0" * 32},
+        )
+        self.assertEqual(response.status, 400)
+        self.assertEqual(response.json()["error"]["code"], "invalid_workspace_apply")
+
+    def test_workspace_finalize_route_success(self) -> None:
+        self.create_workspace()
+        self.workspace_content_path().joinpath("original.txt").write_text("finalized")
+        review = self.harness.request(
+            "POST",
+            f"/api/projects/{self.project_id}/workspaces/{self.run_id}/review",
+            body={},
+        )
+        applied = self.harness.request(
+            "POST",
+            f"/api/projects/{self.project_id}/workspaces/{self.run_id}/apply",
+            body={"review_id": review.json()["review_id"], "selected_paths": ["original.txt"]},
+        )
+        self.assertEqual(applied.status, 200, applied.text)
+        response = self.harness.request(
+            "POST", f"/api/projects/{self.project_id}/workspaces/{self.run_id}/finalize", body={}
+        )
+        self.assertEqual(response.status, 200, response.text)
+        self.assertEqual(response.json()["status"], "finalized")
+
+    def test_workspace_finalize_route_rejects_unknown_fields(self) -> None:
+        self.create_workspace()
+        response = self.harness.request(
+            "POST",
+            f"/api/projects/{self.project_id}/workspaces/{self.run_id}/finalize",
+            body={"force": True},
+        )
+        self.assertEqual(response.status, 400)
+        self.assertEqual(response.json()["error"]["code"], "invalid_workspace_finalize")
+
+    def test_workspace_discard_route_success(self) -> None:
+        self.create_workspace()
+        response = self.harness.request(
+            "DELETE", f"/api/projects/{self.project_id}/workspaces/{self.run_id}"
+        )
+        self.assertEqual(response.status, 200, response.text)
+        self.assertEqual(response.json()["status"], "discarded")
+        missing = self.harness.request(
+            "GET", f"/api/projects/{self.project_id}/workspaces/{self.run_id}"
+        )
+        self.assertEqual(missing.status, 404)
+
+    def test_workspace_discard_route_refuses_recovery_data(self) -> None:
+        self.create_workspace()
+        self.workspace_content_path().joinpath("original.txt").write_text("applied")
+        review = self.harness.server.workspaces.review_changes(self.project_id, self.run_id)
+        self.harness.server.workspaces.apply_changes(
+            self.project_id, self.run_id, review["review_id"], ["original.txt"]
+        )
+        response = self.harness.request(
+            "DELETE", f"/api/projects/{self.project_id}/workspaces/{self.run_id}"
+        )
+        self.assertEqual(response.status, 409)
+        self.assertEqual(response.json()["error"]["code"], "workspace_recovery_required")
+
+    def test_workspace_mutating_routes_require_auth_origin_and_csrf(self) -> None:
+        cases = [
+            ("POST", f"/api/projects/{self.project_id}/workspaces", {"run_id": self.run_id}),
+            ("POST", f"/api/projects/{self.project_id}/workspaces/{self.run_id}/review", {}),
+            ("POST", f"/api/projects/{self.project_id}/workspaces/{self.run_id}/apply",
+             {"review_id": "0" * 32, "selected_paths": ["original.txt"]}),
+            ("POST", f"/api/projects/{self.project_id}/workspaces/{self.run_id}/finalize", {}),
+            ("DELETE", f"/api/projects/{self.project_id}/workspaces/{self.run_id}", None),
+        ]
+        for method, path, body in cases:
+            with self.subTest(method=method, path=path, missing="auth"):
+                response = self.harness.request(method, path, body=body, cookie=False)
+                self.assertEqual(response.status, 401)
+            with self.subTest(method=method, path=path, missing="origin"):
+                response = self.harness.request(method, path, body=body, origin=None)
+                self.assertEqual(response.status, 403)
+            with self.subTest(method=method, path=path, missing="csrf"):
+                response = self.harness.request(method, path, body=body, csrf=False)
+                self.assertEqual(response.status, 403)
+
+    def test_workspace_mutating_routes_reject_unknown_query_parameters(self) -> None:
+        self.create_workspace()
+        cases = [
+            ("POST", f"/api/projects/{self.project_id}/workspaces?extra=1", {"run_id": self.run_id}),
+            ("POST", f"/api/projects/{self.project_id}/workspaces/{self.run_id}/review?extra=1", {}),
+            ("POST", f"/api/projects/{self.project_id}/workspaces/{self.run_id}/apply?extra=1",
+             {"review_id": "0" * 32, "selected_paths": ["original.txt"]}),
+            ("POST", f"/api/projects/{self.project_id}/workspaces/{self.run_id}/finalize?extra=1", {}),
+            ("DELETE", f"/api/projects/{self.project_id}/workspaces/{self.run_id}?extra=1", None),
+        ]
+        for method, path, body in cases:
+            with self.subTest(method=method, path=path):
+                response = self.harness.request(method, path, body=body)
+                self.assertEqual(response.status, 400, response.text)
+                self.assertEqual(response.json()["error"]["code"], "invalid_query")
 
     def test_workspace_get_no_csrf_required(self) -> None:
         self.create_workspace()
