@@ -222,7 +222,7 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
             (
                 "POST",
                 "/session/ses_fixture/permissions/perm_fixture",
-                {"response": "once", "remember": False},
+                {"reply": "once"},
             ),
         )
 
