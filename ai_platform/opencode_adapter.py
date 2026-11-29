@@ -61,8 +61,13 @@ class OpenCodeAgentAdapter:
         mcp_server_name: str = "platform",
         prompt_gate: Callable[[], bool] | None = None,
     ) -> None:
-        if not isinstance(client, OpenCodeHTTPClient):
-            raise ValueError("An OpenCode HTTP client is required.")
+        required_methods = (
+            "health", "verify_agent_default_deny", "verify_mcp_connected",
+            "tool_filter", "create_session", "session_status", "submit_prompt",
+            "events", "abort",
+        )
+        if any(not callable(getattr(client, name, None)) for name in required_methods):
+            raise ValueError("A compatible OpenCode HTTP client is required.")
         if not isinstance(allowed_tools, frozenset) or any(
             not isinstance(item, str) or not item or len(item) > 128
             for item in allowed_tools
@@ -180,7 +185,7 @@ class OpenCodeAgentAdapter:
             self._ensure_ready()
             if session.metadata.get("agent_name") != self.agent_name:
                 raise ProviderSessionLost("The OpenCode session does not belong to this adapter configuration.")
-            if not self._prompt_gate():
+            if self._prompt_gate() is not True:
                 raise UnsupportedCapability(
                     "OpenCode prompt submission is disabled until the provider egress and credential gate is approved."
                 )
