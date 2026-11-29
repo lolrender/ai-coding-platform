@@ -671,7 +671,6 @@ class CheckpointRestoreService:
                 path_rows = payload["paths"]
                 if any(item["status"] == "not_restorable" for item in path_rows):
                     raise AppError(409, "restore_path_unsupported", "The selection contains paths that cannot be restored safely.")
-                conflicts = sorted(item["path"] for item in path_rows if item.get("conflict"))
                 project = self.projects.require(project_id)
                 root = Path(project.path)
                 if root.resolve(strict=True).as_posix() != project.path:
@@ -770,7 +769,7 @@ class CheckpointRestoreService:
                         "paths": outcomes,
                         "index_preserved": repository_after["index_sha256"] == payload["index_sha256"],
                         "head_preserved": repository_after["head"] == payload["head"] and repository_after["branch"] == payload["branch"],
-                        "recovery_note": "The pre-restore checkpoint covers supported working-tree bytes only; it does not restore the Git index or staged/unstaged distinction.",
+                        "recovery_note": ("The pre-restore checkpoint covers supported working-tree bytes only; it does not restore the Git index or staged/unstaged distinction." if pre_restore_id else "No project files were written; unapproved conflicts were skipped."),
                     }
                     self._mark_preview(preview_id, "failed" if failed else "consumed", result)
                     return result
