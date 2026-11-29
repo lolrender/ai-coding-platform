@@ -90,7 +90,7 @@ class CheckpointService:
         self.config = config
         self.event_hub = event_hub
         self.runner = git_service.GitRunner(config)
-        self._locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
+        self._locks: dict[str, threading.RLock] = defaultdict(threading.RLock)
 
     def _check_quota(self, project_id: str, byte_count: int = 0) -> None:
         with self.database.connect() as connection:
