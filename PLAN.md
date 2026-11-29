@@ -4,16 +4,16 @@
 **Repository:** `lolrender/ai-coding-platform` (private GitHub repository)  
 **Target:** Local-first, lightweight, dark-themed web platform for AI-assisted coding  
 **Primary hardware:** Arch Linux XFCE Chromebook, Intel Celeron N4020, approximately 4 GB RAM  
-**Last verified main commit at this update:** `87d162a3182c2f50aa79f419790133118866f7f1`
+**Last verified application-code commit:** `48df14f92e49e2a7edb2d3ded3b90a522520ce88`
 
-### Current delivery snapshot (2026-11-28)
+### Current delivery snapshot (2026-11-29)
 
 - **M1 — Secure local foundation:** implemented. The repository includes loopback HTTP/session security, project registration and browsing, bounded file operations, SQLite persistence, SSE, and regression coverage.
 - **Editor and Git inspection:** implemented. Supported text files can be edited with conflict-aware saving; Git status, history, and diff use the controlled inspection layer.
 - **M2.4B — Workspace HTTP lifecycle:** implemented. The authenticated API exposes per-run workspace creation, inspection, review, selected apply, recovery inspection/finalization, and discard. Filesystem and recovery safeguards remain in `WorkspaceService`.
 - **M2.5 — Task planning/history UI:** implemented. The UI can create task records, append context/progress notes, and inspect activity, run records, and approval history. The UI does not create run records or launch provider processes.
-- **M2 — NOT COMPLETE:** the formal Git checkpoint and guarded-restore requirements in `M2-IMPLEMENTATION-PLAN.md` and `M2-SAFETY-ADDENDUM.md` are not implemented. Checkpoint/restore must not be described as available. M2 acceptance remains closed until the complete safety and regression contract is met.
-- **M3–M7:** not started. OpenCode/provider execution, PTY terminal, additional providers, and failover remain gated. Real provider execution is currently **NO-GO**.
+- **M2.6A/B and M2.7 — Git checkpoints and guarded restore:** implementation is merged. Checkpoint creation, immutable storage, preview-bound delta restore, explicit per-path conflict approval, mandatory verified recovery checkpoints, and interrupted-restore reporting are available. The final Python 3.14 CI run passed all 423 tests. Manual acceptance on the target Chromebook remains to be performed.
+- **M3–M7:** not started. OpenCode/provider execution, PTY terminal, additional providers, and failover remain gated. Real provider execution is currently **NO-GO** until its isolation and process-safety requirements pass.
 
 The GitHub Actions workflow checks Python 3.14 compilation, browser-module syntax, and the full standard-library unittest suite. `AGENTS.md` is the concise, current guide for coding-agent sessions; this plan remains the formal milestone and safety contract.
 
