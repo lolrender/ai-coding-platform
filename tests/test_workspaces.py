@@ -300,7 +300,9 @@ class WorkspaceServiceTests(unittest.TestCase):
         self.workspaces.inspect_changes(self.project.id, str(self.run["id"]))
         self.assertEqual({path.relative_to(self.project_root).as_posix(): path.read_bytes()
                           for path in self.project_root.rglob("*") if path.is_file()}, before)
-        self.assertEqual(schema_version, 2)
+        with self.database.connect() as connection:
+            schema_version_after = connection.execute("PRAGMA user_version").fetchone()[0]
+        self.assertEqual(schema_version_after, schema_version)
         self.assertFalse(Path(workspace["workspace_path"]).is_relative_to(self.project_root))
 
     def test_review_detects_workspace_changes_and_original_conflicts(self) -> None:

@@ -35,8 +35,8 @@ class CheckpointApiTests(unittest.TestCase):
         (self.root / ".gitignore").write_text("ignored.tmp\n", encoding="utf-8")
         (self.root / "new.txt").write_text("new workspace content\n", encoding="utf-8")
         (self.root / "ignored.tmp").write_text("must not enter checkpoint\n", encoding="utf-8")
-        self.project = self.harness.register(str(self.root))
         self.harness.login()
+        self.project = self.harness.register(str(self.root))
 
     def tearDown(self) -> None:
         self.harness.close()
