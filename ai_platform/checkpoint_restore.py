@@ -257,7 +257,7 @@ class CheckpointRestoreService:
                 or before_path.st_mode & 0o022
             ):
                 return ({"kind": "unsupported", "reason": "unsafe_file_metadata", "identity": _state_identity(before_path), "parents": parents}, None)
-            if before_path.st_size > self.config.workspace_max_bytes:
+            if before_path.st_size > self.config.restore_max_file_bytes:
                 return ({"kind": "unsupported", "reason": "file_too_large", "identity": _state_identity(before_path), "parents": parents}, None)
             try:
                 file_fd = os.open(name, _FILE_FLAGS, dir_fd=parent_fd)
@@ -284,7 +284,7 @@ class CheckpointRestoreService:
                         break
                     total += len(chunk)
                     if total > self.config.workspace_max_bytes:
-                        raise AppError(413, "restore_file_too_large", "An affected file exceeds the restore inspection limit.", {"path": path})
+                        raise AppError(409, "restore_path_changed", "An affected file grew beyond the restore inspection limit during preview.", {"path": path})
                     digest.update(chunk)
                     git_digest.update(chunk)
                     if chunks is not None:
@@ -423,6 +423,7 @@ class CheckpointRestoreService:
                 raise AppError(409, "restore_unmerged_index", "Resolve all unmerged Git index entries before restoring.", {"paths": repo_state["unmerged"][:100]})
             root_fd = self._open_root(root)
             try:
+                total_current_bytes = 0
                 total_target_bytes = 0
                 path_rows: list[dict[str, Any]] = []
                 path_fingerprints: dict[str, dict[str, Any]] = {}
@@ -447,6 +448,10 @@ class CheckpointRestoreService:
                             "conflict": False, "diff": None,
                         })
                         continue
+                    if current.get("kind") == "file":
+                        total_current_bytes += current.get("size", 0)
+                        if total_current_bytes > self.config.restore_max_total_bytes:
+                            raise AppError(413, "restore_selection_too_large", "The selected current files exceed the total restore inspection limit.")
                     index = repo_state["index"].get(path)
                     index_matches_base = (
                         (index is None and base is None)
@@ -474,8 +479,10 @@ class CheckpointRestoreService:
                                 "diff": None,
                             })
                             continue
+                        total_target_bytes += target_size
+                        if total_target_bytes > self.config.restore_max_total_bytes:
+                            raise AppError(413, "restore_selection_too_large", "The selected checkpoint files exceed the total restore size limit.")
                         target_data = self._blob(root, target["oid"])
-                        total_target_bytes += len(target_data)
                     else:
                         target_data = None
                     if current.get("kind") == "file" and current.get("size", 0) > self.config.restore_max_file_bytes:
@@ -512,8 +519,6 @@ class CheckpointRestoreService:
                         },
                         "target": target, "diff": diff, "binary": binary,
                     })
-                if total_target_bytes > self.config.restore_max_total_bytes:
-                    raise AppError(413, "restore_selection_too_large", "The selected restore exceeds the total restore size limit.")
                 conflicts = sorted(row["path"] for row in path_rows if row.get("conflict"))
                 if not set(overwrite).issubset(conflicts):
                     raise AppError(400, "restore_invalid_conflict_approval", "Conflict approvals must match paths classified as conflicts.")
