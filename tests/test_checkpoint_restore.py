@@ -626,6 +626,21 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(response.json()["error"]["code"], "restore_project_changed")
         self.assertFalse((self.root / "new.txt").exists())
 
+    def test_recovery_checkpoint_creation_failure_aborts_before_file_writes(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        with patch.object(
+            self.harness.server.checkpoints,
+            "create",
+            side_effect=OSError("simulated checkpoint storage failure"),
+        ):
+            response = self.execute(preview.json())
+
+        self.assertEqual(response.status, 409, response.text)
+        self.assertEqual(response.json()["error"]["code"], "restore_recovery_checkpoint_failed")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\n")
+
     def test_ignored_untracked_collision_must_be_covered_by_recovery_checkpoint(self) -> None:
         self.reset_worktree_to_base()
         (self.root / ".gitignore").write_text("new.txt\n", encoding="utf-8")
