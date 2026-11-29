@@ -330,6 +330,39 @@ class TestGitRunnerStdin(BaseGitTest):
                 runner.run(Path(self.temp_dir), ["hash-object", "--stdin"], stdin_fd=source.fileno())
         self.assertEqual(ctx.exception.code, "invalid_git_input")
 
+    def test_stdin_detects_mutation_while_git_is_running(self):
+        runner = git_service.GitRunner(self.cfg)
+        git_service.GATE._set_verified_for_testing(runner)
+        with tempfile.TemporaryFile() as source:
+            source.write(b"original")
+            source.flush()
+            source.seek(0)
+
+            def mutate_input(*args, **kwargs):
+                source.seek(0, os.SEEK_END)
+                source.write(b"-changed")
+                source.flush()
+                return git_service._SupervisionResult(
+                    stdout=b"",
+                    stderr=b"",
+                    returncode=0,
+                    truncated=False,
+                    timed_out=False,
+                    cleanup_ok=True,
+                    reason=None,
+                )
+
+            with patch("ai_platform.git_service._run_supervised_command", side_effect=mutate_input):
+                with self.assertRaises(AppError) as ctx:
+                    runner.run(
+                        Path(self.temp_dir),
+                        ["hash-object", "--stdin"],
+                        stdin_fd=source.fileno(),
+                    )
+            self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(ctx.exception.code, "git_input_changed")
+            self.assertEqual(os.lseek(source.fileno(), 0, os.SEEK_CUR), 0)
+
     def test_stdin_enforces_input_size_limit(self):
         small_config = replace(self.cfg, max_git_input_bytes=2)
         runner = git_service.GitRunner(small_config)

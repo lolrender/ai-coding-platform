@@ -1617,7 +1617,7 @@ def _git_input_signature(fd: int, max_bytes: int) -> tuple[int, ...]:
         or access_mode not in (os.O_RDONLY, os.O_RDWR)
         or info.st_uid != os.geteuid()
         or info.st_nlink > 1
-        or info.st_mode & 0o022
+        or info.st_mode & 0o077
         or offset != 0
     ):
         raise AppError(400, "invalid_git_input", "Git input must be an owned, private regular file positioned at the beginning.")
@@ -1718,20 +1718,21 @@ class GitRunner:
         cmd = [self.git] + GIT_GLOBAL_FLAGS + GIT_SAFETY_C + args
         env = _build_env(self.config, path=self.path_env)
         try:
-            result = _run_supervised_command(cmd, cwd, env, timeout, max_bytes, stdin_fd=stdin_fd)
-        except _SupervisionError as exc:
-            raise AppError(503, "git_unavailable", "Git invocation failed.") from exc
-        except Exception as exc:
-            raise AppError(503, "git_unavailable", "Git invocation failed.") from exc
-
-        if stdin_fd is not None and input_signature is not None:
             try:
-                os.lseek(stdin_fd, 0, os.SEEK_SET)
-                after_signature = _git_input_signature(stdin_fd, self.config.max_git_input_bytes)
-            except (OSError, AppError) as exc:
-                raise AppError(409, "git_input_changed", "Git input changed while the command was running.") from exc
-            if after_signature != input_signature:
-                raise AppError(409, "git_input_changed", "Git input changed while the command was running.")
+                result = _run_supervised_command(cmd, cwd, env, timeout, max_bytes, stdin_fd=stdin_fd)
+            except _SupervisionError as exc:
+                raise AppError(503, "git_unavailable", "Git invocation failed.") from exc
+            except Exception as exc:
+                raise AppError(503, "git_unavailable", "Git invocation failed.") from exc
+        finally:
+            if stdin_fd is not None and input_signature is not None:
+                try:
+                    os.lseek(stdin_fd, 0, os.SEEK_SET)
+                    after_signature = _git_input_signature(stdin_fd, self.config.max_git_input_bytes)
+                except (OSError, AppError) as exc:
+                    raise AppError(409, "git_input_changed", "Git input changed while the command was running.") from exc
+                if after_signature != input_signature:
+                    raise AppError(409, "git_input_changed", "Git input changed while the command was running.")
         if not result.cleanup_ok:
             GATE.fail("process_reaping_failed")
             raise AppError(503, "git_unavailable", "Git process cleanup failed.")
