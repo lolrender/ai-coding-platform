@@ -397,6 +397,55 @@ class TestGitRunnerStdin(BaseGitTest):
             self.assertEqual(ctx.exception.code, "git_input_changed")
             self.assertEqual(os.lseek(source.fileno(), 0, os.SEEK_CUR), 0)
 
+    def test_stdin_revalidates_unchanged_input_after_supervisor_failure(self):
+        runner = git_service.GitRunner(self.cfg)
+        git_service.GATE._set_verified_for_testing(runner)
+        with tempfile.TemporaryFile() as source:
+            source.write(b"stable")
+            source.flush()
+            source.seek(0)
+
+            def fail_without_mutation(*args, **kwargs):
+                raise git_service._SupervisionError("synthetic_failure")
+
+            with patch("ai_platform.git_service._run_supervised_command", side_effect=fail_without_mutation):
+                with self.assertRaises(AppError) as ctx:
+                    runner.run(
+                        Path(self.temp_dir),
+                        ["hash-object", "--stdin", "--no-filters"],
+                        stdin_fd=source.fileno(),
+                    )
+
+            self.assertEqual(ctx.exception.status, 503)
+            self.assertEqual(ctx.exception.code, "git_unavailable")
+            self.assertEqual(os.lseek(source.fileno(), 0, os.SEEK_CUR), 0)
+
+    def test_stdin_mutation_is_reported_when_supervisor_fails(self):
+        runner = git_service.GitRunner(self.cfg)
+        git_service.GATE._set_verified_for_testing(runner)
+        with tempfile.TemporaryFile() as source:
+            source.write(b"original")
+            source.flush()
+            source.seek(0)
+
+            def mutate_and_fail(*args, **kwargs):
+                source.seek(0, os.SEEK_END)
+                source.write(b"-changed")
+                source.flush()
+                raise git_service._SupervisionError("synthetic_failure")
+
+            with patch("ai_platform.git_service._run_supervised_command", side_effect=mutate_and_fail):
+                with self.assertRaises(AppError) as ctx:
+                    runner.run(
+                        Path(self.temp_dir),
+                        ["hash-object", "--stdin", "--no-filters"],
+                        stdin_fd=source.fileno(),
+                    )
+
+            self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(ctx.exception.code, "git_input_changed")
+            self.assertEqual(os.lseek(source.fileno(), 0, os.SEEK_CUR), 0)
+
     def test_stdin_enforces_input_size_limit(self):
         small_config = replace(self.cfg, max_git_input_bytes=2)
         runner = git_service.GitRunner(small_config)
