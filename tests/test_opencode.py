@@ -235,6 +235,8 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.submit_prompt("ses_fixture", "")
         with self.assertRaises(ValueError):
+            self.client.submit_prompt("ses_fixture", "é" * 16385)
+        with self.assertRaises(ValueError):
             self.client.messages("ses_fixture", limit=0)
         with self.assertRaises(ValueError):
             self.client._path("/bad\r\npath")
