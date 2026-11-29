@@ -1999,7 +1999,8 @@ def _parse_status_porcelain_v2(output: bytes) -> dict[str, Any]:
                 branch = value.decode("utf-8")
                 detached = branch == "(detached)"
             except UnicodeDecodeError:
-                unsupported += 1
+                branch = None
+                detached = False
             index += 1
             continue
 
@@ -2007,7 +2008,7 @@ def _parse_status_porcelain_v2(output: bytes) -> dict[str, Any]:
             try:
                 head = record[len(b"# branch.oid "):].decode("ascii")
             except UnicodeDecodeError:
-                unsupported += 1
+                head = None
             index += 1
             continue
 
@@ -2015,7 +2016,7 @@ def _parse_status_porcelain_v2(output: bytes) -> dict[str, Any]:
             try:
                 upstream = record[len(b"# branch.upstream "):].decode("utf-8")
             except UnicodeDecodeError:
-                unsupported += 1
+                upstream = None
             index += 1
             continue
 
@@ -2028,9 +2029,16 @@ def _parse_status_porcelain_v2(output: bytes) -> dict[str, Any]:
                     ahead = int(ahead_raw)
                     behind = int(behind_raw)
                 else:
-                    unsupported += 1
+                    ahead = 0
+                    behind = 0
             else:
-                unsupported += 1
+                ahead = 0
+                behind = 0
+            index += 1
+            continue
+
+        # Porcelain v2 allows new optional headers; unknown headers are ignored.
+        if record.startswith(b"# "):
             index += 1
             continue
 
