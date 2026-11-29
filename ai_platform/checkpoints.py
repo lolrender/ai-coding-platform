@@ -661,7 +661,7 @@ class CheckpointService:
                 ),
             )
 
-    def create(self, project_id: str) -> dict[str, Any]:
+    def create(self, project_id: str, *, checkpoint_id: str | None = None) -> dict[str, Any]:
         project = self.projects.require(project_id)
         with self._locks[project_id]:
             # Reject already exhausted quotas before walking or hashing the project.
@@ -678,7 +678,11 @@ class CheckpointService:
                 raise AppError(409, "checkpoint_repository_unsupported", "The registered project is not a supported Git working tree.", {"reason": classification.get("reason")})
 
             root_fd, root_signature = self._open_root(canonical)
-            checkpoint_id = secrets.token_hex(16)
+            if checkpoint_id is None:
+                checkpoint_id = secrets.token_hex(16)
+            elif not isinstance(checkpoint_id, str) or _ID.fullmatch(checkpoint_id) is None:
+                os.close(root_fd)
+                raise AppError(400, "invalid_checkpoint_id", "The internal checkpoint identifier is invalid.")
             ref_name = f"refs/ai-platform/checkpoints/{project_id}/{checkpoint_id}"
             created_at = _utc_now()
             ref_created = False
