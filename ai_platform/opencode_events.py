@@ -119,7 +119,17 @@ def decode_opencode_event(event: OpenCodeEvent, session_id: str) -> AgentEvent |
     }
     if event_type not in session_event_types:
         return None
-    if not _session_matches(properties, session_id):
+    # OpenCode v1.19.4 makes sessionID optional on session.error.
+    # A session-scoped error is filtered normally; an unscoped error is
+    # relevant to the active stream and is normalized without raw details.
+    if event_type == "session.error":
+        candidate = properties.get("sessionID")
+        if candidate is not None:
+            if not isinstance(candidate, str) or not candidate:
+                raise OpenCodeProtocolError("OpenCode session error ID is malformed.")
+            if candidate != session_id:
+                return None
+    elif not _session_matches(properties, session_id):
         return None
 
     if event_type == "session.status":
