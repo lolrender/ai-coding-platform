@@ -808,7 +808,7 @@ class CheckpointRestoreService:
                 os.close(parent_fd)
             if created_parents:
                 if succeeded:
-                    for created_fd, _name, _device, _inode in created_parents:
+                    for created_fd, _name, _device, _inode, _relative_directory in created_parents:
                         os.close(created_fd)
                 else:
                     self._cleanup_created_parents(created_parents)
