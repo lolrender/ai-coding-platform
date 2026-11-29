@@ -19,12 +19,14 @@ A local-first AI-assisted coding platform. The current application provides a lo
 - `ai_platform/git_service.py`: bounded, controlled Git inspection operations.
 - `ai_platform/workspaces.py`: copied per-run workspaces, baseline/change review, guarded apply, recovery journal inspection/finalization, and discard.
 - `ai_platform/agents.py`: provider-neutral contracts and fake/test adapter. It is not permission to execute a real provider.
+- `ai_platform/opencode.py`: bounded OpenCode v1 loopback HTTP/SSE client, session operations, agent permission inspection, tool-ID discovery, per-prompt tool filters, and MCP status checks. It does not launch OpenCode.
 - `web/`: browser UI, API client, styles, and vendored editor assets.
 - `tests/`: unittest suite; keep regression tests alongside the behavior they cover.
 
 ## Current implementation state
 - M1 local foundation is present.
 - Task/run persistence and provider-neutral agent contracts are present; the fake adapter is a test aid, not a real coding agent.
+- OpenCode M3.1/M3.2 protocol foundations are merged. The client requires a final wildcard-deny agent rule, checks the registered tool catalog and platform MCP connection, and sends an explicit per-prompt tool permission map. No process manager, live provider execution, or task/run adapter is wired yet.
 - Workspace backend includes create, review, apply, recovery inspection/finalization, and discard operations.
 - The checkpoint backend exposes project-scoped create/list/detail and guarded restore APIs. Creation writes immutable blobs, trees, a synthetic commit, and a platform-owned hidden ref only; it never updates the normal index, HEAD, branches, or tags. Incomplete checkpoints are inspection-only. Restore uses expiring, one-time preview tokens; selected checkpoint deltas; per-path conflict approval; and a mandatory, verified pre-restore checkpoint before the first project write. Restore never writes the Git index, HEAD, branch, tag, or commit. Recovery checkpoints protect supported working-tree bytes and modes, not the index or staged/unstaged distinction. Interrupted and partial operations remain visible through the authenticated recovery-status API and UI.
 - `create_server()` wires `WorkspaceService`. The HTTP layer exposes the full per-run lifecycle: create, metadata, changes, review, apply, recovery inspection, finalize, and discard. Every mutation requires the validated local Origin, an authenticated session, and a valid CSRF token.
@@ -40,6 +42,7 @@ A local-first AI-assisted coding platform. The current application provides a lo
 - Keep HTTP handlers thin: validation and transport at the boundary, business logic in services.
 - Preserve authentication, CSRF, Origin checks, request-size limits, rate/timeout assumptions, and security headers. Add tests for every route and failure path.
 - Do not claim a security guarantee without an explicit test or environmental proof.
+- OpenCode permission rules and per-prompt tool maps are not OS isolation. Keep live execution disabled until the independent sandbox, network/listener, credential, process-tree, and resource gates pass.
 - Avoid adding generated audit/report documents to the repository. Keep concise, actionable engineering guidance instead.
 
 ## Tests and checks
