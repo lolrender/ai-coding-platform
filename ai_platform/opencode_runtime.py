@@ -214,7 +214,6 @@ class OpenCodeRuntime:
                 str(systemd_run),
                 "--user",
                 "--scope",
-                "--pipe",
                 "--property=MemoryAccounting=yes",
                 "--property=CPUAccounting=yes",
                 "--property=TasksAccounting=yes",
