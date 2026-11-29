@@ -408,7 +408,7 @@ class CheckpointService:
             spool_created = True
             digest = hashlib.sha256()
             git_digest = hashlib.new(object_format)
-            git_digest.update(b"blob " + str(before_fd.st_size).encode("ascii") + b"\\0")
+            git_digest.update(b"blob " + str(before_fd.st_size).encode("ascii") + b"\0")
             total = 0
             while True:
                 chunk = os.read(file_fd, _CHUNK)
