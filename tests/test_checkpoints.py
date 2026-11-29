@@ -134,6 +134,19 @@ class CheckpointApiTests(unittest.TestCase):
             detail.json()["manifest_sha256"],
         )
 
+    def test_checkpoint_root_open_rejects_symlinked_ancestor(self) -> None:
+        base = Path(self.harness.temp_dir.name) / "root-open-test"
+        actual_parent = base / "actual"
+        actual_project = actual_parent / "project"
+        actual_project.mkdir(parents=True, mode=0o700)
+        alias_parent = base / "alias"
+        alias_parent.symlink_to(actual_parent, target_is_directory=True)
+
+        with self.assertRaises(Exception) as caught:
+            self.harness.server.checkpoints._open_root(alias_parent / "project")
+
+        self.assertEqual(getattr(caught.exception, "code", None), "checkpoint_project_root_unavailable")
+
     def test_unsupported_symlink_creates_inspection_only_checkpoint(self) -> None:
         (self.root / "outside-link").symlink_to(self.root / "tracked.txt")
         response = self.harness.request("POST", self.collection_url, body={})
