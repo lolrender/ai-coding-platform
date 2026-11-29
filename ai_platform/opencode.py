@@ -227,6 +227,46 @@ class OpenCodeHTTPClient:
             allow_empty=True,
         )
 
+    def agents(self) -> list[dict[str, object]]:
+        payload = self._array(self._json("GET", "/agent"), "agent catalog")
+        agents: list[dict[str, object]] = []
+        for item in payload:
+            agent = self._object(item, "agent")
+            name = agent.get("name")
+            if not isinstance(name, str) or not name:
+                raise OpenCodeProtocolError("OpenCode agent catalog contains an invalid agent name.")
+            agents.append(agent)
+        return agents
+
+    def agent_tools(self, agent_name: str) -> dict[str, bool]:
+        if not isinstance(agent_name, str) or not agent_name or len(agent_name) > 128:
+            raise ValueError("OpenCode agent name is invalid.")
+        matches = [agent for agent in self.agents() if agent.get("name") == agent_name]
+        if len(matches) != 1:
+            raise OpenCodeProtocolError("OpenCode agent catalog did not contain exactly one matching agent.")
+        raw_tools = matches[0].get("tools")
+        if not isinstance(raw_tools, dict):
+            raise OpenCodeProtocolError("OpenCode agent did not expose a verifiable tool inventory.")
+        tools: dict[str, bool] = {}
+        for name, enabled in raw_tools.items():
+            if not isinstance(name, str) or not name or not isinstance(enabled, bool):
+                raise OpenCodeProtocolError("OpenCode agent tool inventory is malformed.")
+            tools[name] = enabled
+        return tools
+
+    def verify_agent_tools(self, agent_name: str, allowed_tools: set[str]) -> None:
+        if not isinstance(allowed_tools, set) or any(
+            not isinstance(name, str) or not name for name in allowed_tools
+        ):
+            raise ValueError("OpenCode allowed tool set is invalid.")
+        inventory = self.agent_tools(agent_name)
+        enabled = {name for name, active in inventory.items() if active}
+        if enabled != allowed_tools:
+            raise OpenCodeProtocolError("OpenCode agent tool inventory does not match the platform allowlist.")
+
+    def mcp_status(self) -> dict[str, object]:
+        return self._object(self._json("GET", "/mcp"), "MCP status")
+
     def session_status(self) -> dict[str, object]:
         return self._object(self._json("GET", "/session/status"), "session status")
 
