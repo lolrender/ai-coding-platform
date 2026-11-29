@@ -20,7 +20,7 @@ A local-first AI-assisted coding platform. The current application provides a lo
 - `ai_platform/workspaces.py`: copied per-run workspaces, baseline/change review, guarded apply, recovery journal inspection/finalization, and discard.
 - `ai_platform/agents.py`: provider-neutral contracts and fake/test adapter. It is not permission to execute a real provider.
 - `ai_platform/opencode.py`: bounded OpenCode v1 loopback HTTP/SSE client, session operations, agent permission inspection, tool-ID discovery, per-prompt tool filters, and MCP status checks.
-- `ai_platform/opencode_runtime.py`: standalone supervised OpenCode server process lifecycle with an explicit environment allowlist, isolated XDG/HOME directories, per-process loopback credentials, bounded output capture, and process-group termination including best-effort cleanup of descendants after the session leader exits. It is not wired to task/run execution and is not an OS sandbox.
+- `ai_platform/opencode_runtime.py`: standalone supervised OpenCode server process lifecycle with an explicit environment allowlist, isolated XDG/HOME directories, per-process loopback credentials, bounded output capture, best-effort process-group descendant cleanup, and an explicit authenticated `/global/health` readiness probe with a deadline. Readiness verifies only the local API health response; it is not wired to task/run execution and is not an OS sandbox.
 - `web/`: browser UI, API client, styles, and vendored editor assets.
 - `tests/`: unittest suite; keep regression tests alongside the behavior they cover.
 
