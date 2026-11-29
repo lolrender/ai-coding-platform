@@ -153,7 +153,10 @@ class CheckpointApiTests(unittest.TestCase):
         calls: list[list[str]] = []
 
         def record_git(cwd, args, **kwargs):
-            if args and args[0] in ("hash-object", "mktree"):
+            if args and (
+                args[0] in ("hash-object", "mktree")
+                or (args[0] == "ls-files" and "--ignored" in args)
+            ):
                 calls.append(list(args))
             return real_run(cwd, args, **kwargs)
 
@@ -163,11 +166,16 @@ class CheckpointApiTests(unittest.TestCase):
         self.assertEqual(response.status, 201, response.text)
         blob_calls = [args for args in calls if args[0] == "hash-object"]
         tree_calls = [args for args in calls if args[0] == "mktree"]
+        ignore_calls = [args for args in calls if args[0] == "ls-files"]
         self.assertEqual(len(blob_calls), 1)
         self.assertIn("--stdin-paths", blob_calls[0])
         self.assertIn("--no-filters", blob_calls[0])
         self.assertEqual(len(tree_calls), 3)
         self.assertTrue(all("--batch" in args and "-z" in args for args in tree_calls))
+        self.assertEqual(len(ignore_calls), 1)
+        self.assertTrue(all(flag in ignore_calls[0] for flag in (
+            "--others", "--ignored", "--exclude-standard", "-z"
+        )))
 
     def test_checkpoint_root_open_rejects_symlinked_ancestor(self) -> None:
         base = Path(self.harness.temp_dir.name) / "root-open-test"
