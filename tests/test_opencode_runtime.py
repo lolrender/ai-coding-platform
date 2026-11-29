@@ -29,6 +29,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "'password': os.environ.get('OPENCODE_SERVER_PASSWORD'), "
             "'api_key_present': 'OPENAI_API_KEY' in os.environ"
             "}), flush=True)\n"
+            "import time; time.sleep(0.25)\n"
         )
 
     def tearDown(self) -> None:
