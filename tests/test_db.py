@@ -202,7 +202,7 @@ class DatabaseTests(unittest.TestCase):
 
         Database(path).initialize()
         with Database(path).connect() as migrated:
-            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 4)
             columns = {row[1] for row in migrated.execute("PRAGMA table_info(checkpoints)")}
             self.assertTrue({
                 "id", "project_id", "ref_name", "status", "base_commit_sha",
@@ -210,6 +210,12 @@ class DatabaseTests(unittest.TestCase):
                 "object_format", "file_count", "byte_count", "manifest_json",
                 "manifest_sha256",
             }.issubset(columns))
+            restore_tables = {
+                row[0] for row in migrated.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            self.assertIn("checkpoint_restore_previews", restore_tables)
 
     def test_approval_decision_composite_foreign_key_checks_exact_owner(self) -> None:
         with self.database.connect() as connection:
