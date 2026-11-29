@@ -1966,6 +1966,152 @@ def classify_repo(runner: GitRunner, project_root: Path):
         unborn = False
     return {"available": True, "unborn": unborn}
 
+def _parse_status_porcelain_v2(output: bytes) -> dict[str, Any]:
+    """Parse NUL-delimited porcelain v2 status without losing path boundaries."""
+    branch = None
+    head = None
+    upstream = None
+    ahead = 0
+    behind = 0
+    detached = False
+    entries: list[dict[str, object]] = []
+    unsupported = 0
+    records = output.split(b"\x00")
+    index = 0
+
+    def decode_path(raw: bytes) -> str | None:
+        if not raw:
+            return None
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    while index < len(records):
+        record = records[index]
+        if not record:
+            index += 1
+            continue
+
+        if record.startswith(b"# branch.head "):
+            value = record[len(b"# branch.head "):]
+            try:
+                branch = value.decode("utf-8")
+                detached = branch == "(detached)"
+            except UnicodeDecodeError:
+                unsupported += 1
+            index += 1
+            continue
+
+        if record.startswith(b"# branch.oid "):
+            try:
+                head = record[len(b"# branch.oid "):].decode("ascii")
+            except UnicodeDecodeError:
+                unsupported += 1
+            index += 1
+            continue
+
+        if record.startswith(b"# branch.upstream "):
+            try:
+                upstream = record[len(b"# branch.upstream "):].decode("utf-8")
+            except UnicodeDecodeError:
+                unsupported += 1
+            index += 1
+            continue
+
+        if record.startswith(b"# branch.ab "):
+            fields = record.split(b" ")
+            if len(fields) == 4 and fields[2].startswith(b"+") and fields[3].startswith(b"-"):
+                ahead_raw = fields[2][1:]
+                behind_raw = fields[3][1:]
+                if ahead_raw.isdigit() and behind_raw.isdigit():
+                    ahead = int(ahead_raw)
+                    behind = int(behind_raw)
+                else:
+                    unsupported += 1
+            else:
+                unsupported += 1
+            index += 1
+            continue
+
+        kind = record[:1]
+        orig_path: str | None = None
+        if kind == b"?":
+            if not record.startswith(b"? "):
+                unsupported += 1
+                index += 1
+                continue
+            path_raw = record[2:]
+            entry_kind = "untracked"
+            xy = b"??"
+            submodule = False
+            unmerged = False
+        elif kind in (b"1", b"2", b"u"):
+            maxsplit = 9 if kind in (b"2", b"u") else 8
+            fields = record.split(b" ", maxsplit)
+            expected_fields = 10 if kind in (b"2", b"u") else 9
+            if len(fields) != expected_fields or fields[0] != kind:
+                unsupported += 1
+                index += 1
+                continue
+            xy = fields[1]
+            sub_field = fields[2]
+            path_raw = fields[-1]
+            entry_kind = "tracked"
+            submodule = sub_field.startswith(b"S")
+            unmerged = kind == b"u"
+            if kind == b"2":
+                if index + 1 >= len(records):
+                    unsupported += 1
+                    index += 1
+                    continue
+                orig_path = decode_path(records[index + 1])
+                if orig_path is None:
+                    unsupported += 1
+                    index += 2
+                    continue
+                index += 1
+        else:
+            unsupported += 1
+            index += 1
+            continue
+
+        path_value = decode_path(path_raw)
+        if path_value is None or len(xy) != 2:
+            unsupported += 1
+            index += 1
+            continue
+        try:
+            index_status = xy[:1].decode("ascii")
+            worktree_status = xy[1:2].decode("ascii")
+        except UnicodeDecodeError:
+            unsupported += 1
+            index += 1
+            continue
+
+        entries.append({
+            "path": path_value,
+            "orig_path": orig_path,
+            "index_status": index_status,
+            "worktree_status": worktree_status,
+            "untracked": entry_kind == "untracked",
+            "unmerged": unmerged,
+            "submodule": submodule,
+        })
+        index += 1
+
+    return {
+        "branch": branch,
+        "head": head,
+        "detached": detached,
+        "upstream": upstream,
+        "ahead": ahead,
+        "behind": behind,
+        "unsupported_path_count": unsupported,
+        "entries": entries,
+    }
+
+
 def get_status(runner: GitRunner, project_root: Path, config: Config):
     cls = classify_repo(runner, project_root)
     if not cls.get("available"):
@@ -1973,99 +2119,45 @@ def get_status(runner: GitRunner, project_root: Path, config: Config):
     try:
         res = runner.run(project_root, ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=all", "--find-renames"])
     except AppError as e:
-        if e.status == 504:
-            raise e
-        if e.status == 503:
-            raise e
-        if e.code == "git_timeout":
+        if e.status in (504, 503):
             raise e
         return {"available": False, "reason": "git_unavailable"}
     if res.truncated or len(res.stdout) >= config.max_git_output_bytes:
-        return {"available": True, "unborn": cls.get("unborn", False), "branch": None, "head": None, "detached": False, "upstream": None, "ahead": 0, "behind": 0, "truncated": True, "unsupported_path_count": 0, "entries": []}
-    # parse simple
-    out = res.stdout
-    parts = out.split(b"\x00")
-    branch = None
-    head = None
-    upstream = None
-    ahead = 0
-    behind = 0
-    detached = False
-    entries = []
-    unsupported = 0
-    i = 0
-    while i < len(parts):
-        p = parts[i]
-        if not p:
-            i += 1
-            continue
-        if p.startswith(b"# branch."):
-            try:
-                if p.startswith(b"# branch.head "):
-                    bname = p.split(b" ", 2)[-1]
-                    branch = bname.decode("utf-8", "replace")
-                    if branch == "(detached)":
-                        detached = True
-                elif p.startswith(b"# branch.oid "):
-                    head = p.split(b" ", 2)[-1].decode("ascii", "replace")
-                elif p.startswith(b"# branch.upstream "):
-                    upstream = p.split(b" ", 2)[-1].decode("utf-8", "replace")
-                elif p.startswith(b"# branch.ab "):
-                    # skip
-                    pass
-            except Exception:
-                pass
-            i += 1
-            continue
-        if p.startswith(b"1 "):
-            # ordinary
-            try:
-                rest = p.split(b" ")
-                # path is last
-                path = parts[i + 1].decode("utf-8", "replace") if i + 1 < len(parts) else ""
-                entries.append({"path": path, "orig_path": None, "index_status": "M", "worktree_status": " ", "untracked": False, "unmerged": False, "submodule": False})
-                i += 2
-                continue
-            except Exception:
-                unsupported += 1
-                i += 1
-                continue
-        if p.startswith(b"? "):
-            try:
-                path = parts[i + 1].decode("utf-8", "replace") if i + 1 < len(parts) else ""
-                entries.append({"path": path, "orig_path": None, "index_status": "?", "worktree_status": "?", "untracked": True, "unmerged": False, "submodule": False})
-                i += 2
-                continue
-            except Exception:
-                unsupported += 1
-                i += 1
-                continue
-        if p.startswith(b"2 "):
-            try:
-                path = parts[i + 2].decode("utf-8", "replace") if i + 2 < len(parts) else ""
-                entries.append({"path": path, "orig_path": None, "index_status": "R", "worktree_status": " ", "untracked": False, "unmerged": False, "submodule": False})
-                i += 3
-                continue
-            except Exception:
-                unsupported += 1
-                i += 1
-                continue
-        if p.startswith(b"u "):
-            try:
-                path = parts[i + 1].decode("utf-8", "replace") if i + 1 < len(parts) else ""
-                entries.append({"path": path, "orig_path": None, "index_status": "U", "worktree_status": "U", "untracked": False, "unmerged": True, "submodule": False})
-                i += 2
-                continue
-            except Exception:
-                unsupported += 1
-                i += 1
-                continue
-        i += 1
+        return {
+            "available": True,
+            "unborn": cls.get("unborn", False),
+            "branch": None,
+            "head": None,
+            "detached": False,
+            "upstream": None,
+            "ahead": 0,
+            "behind": 0,
+            "truncated": True,
+            "unsupported_path_count": 0,
+            "entries": [],
+        }
+
+    parsed = _parse_status_porcelain_v2(res.stdout)
+    entries = parsed["entries"]
     if len(entries) > config.max_git_status_entries:
         entries = entries[: config.max_git_status_entries]
-        return {"available": True, "unborn": cls.get("unborn", False), "branch": branch, "head": head, "detached": detached, "upstream": upstream, "ahead": ahead, "behind": behind, "truncated": True, "unsupported_path_count": unsupported, "entries": entries}
-    return {"available": True, "unborn": cls.get("unborn", False), "branch": branch, "head": head, "detached": detached, "upstream": upstream, "ahead": ahead, "behind": behind, "truncated": False, "unsupported_path_count": unsupported, "entries": entries}
+        truncated = True
+    else:
+        truncated = False
 
+    return {
+        "available": True,
+        "unborn": cls.get("unborn", False),
+        "branch": parsed["branch"],
+        "head": parsed["head"],
+        "detached": parsed["detached"],
+        "upstream": parsed["upstream"],
+        "ahead": parsed["ahead"],
+        "behind": parsed["behind"],
+        "truncated": truncated,
+        "unsupported_path_count": parsed["unsupported_path_count"],
+        "entries": entries,
+    }
 
 def get_log(runner: GitRunner, project_root: Path, config: Config, limit: int = 20):
     cls = classify_repo(runner, project_root)
