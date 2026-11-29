@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 class Database:
@@ -70,6 +70,12 @@ class Database:
                     connection.execute("BEGIN IMMEDIATE")
                 self._migrate_v2_to_v3(connection)
                 connection.execute("PRAGMA user_version = 3")
+                version = 3
+            if version == 3:
+                if not connection.in_transaction:
+                    connection.execute("BEGIN IMMEDIATE")
+                self._migrate_v3_to_v4(connection)
+                connection.execute("PRAGMA user_version = 4")
         try:
             os.chmod(self.path, 0o600)
         except OSError:
