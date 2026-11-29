@@ -14,7 +14,7 @@
 - **M2.5 — Task planning/history UI:** implemented. The UI can create task records, append context/progress notes, and inspect activity, run records, and approval history. The UI does not create run records or launch provider processes.
 - **M2.6A/B and M2.7 — Git checkpoints and guarded restore:** implementation is merged. Checkpoint creation, immutable storage, preview-bound delta restore, explicit per-path conflict approval, mandatory verified recovery checkpoints, and interrupted-restore reporting are available. The final Python 3.14 CI run passed all 423 tests. Manual acceptance on the target Chromebook remains to be performed.
 - **M3 — OpenCode protocol foundation:** M3.1–M3.3 are implemented and merged. The repository has a loopback-only HTTP/SSE client, health/version checks, session operations, agent permission inspection, registered tool-ID discovery, explicit per-prompt tool maps, MCP connection checks, and bounded event normalization with fixture coverage. This remains protocol groundwork; it does not launch OpenCode or submit live prompts.
-- **M3.4A–D:** supervised OpenCode lifecycle, independent crash guardian, Bubblewrap filesystem and network isolation, private Unix-socket API bridge, credential-free child environment, mandatory systemd cgroup resource limits, inherited rlimits, and guardian wall-clock limit are merged. The complete Python 3.14 CI suite and real Bubblewrap integration tests pass. Outbound network is deliberately blocked; a separately reviewed provider egress/credential broker is required before live provider use. The session adapter, task/run integration, remote HTTP MCP tool server, and reconnect/cancellation handling remain. Real provider execution remains **NO-GO**.
+- **M3.4A–D:** supervised OpenCode lifecycle, independent crash guardian, Bubblewrap filesystem and network isolation, private Unix-socket API bridge, credential-free child environment, mandatory systemd cgroup resource limits, inherited rlimits, and guardian wall-clock limit are merged. The complete Python 3.14 CI suite and real Bubblewrap integration tests pass. Outbound network is deliberately blocked; a separately reviewed provider egress/credential broker is required before live provider use. The M3.5 session-adapter foundation is in review; task/run integration, remote HTTP MCP tool server, and reconnect/cancellation handling remain. Real provider execution remains **NO-GO**.
 - **M4–M7:** not started. PTY terminal, additional providers, and cross-engine failover remain later milestones.
 
 The GitHub Actions workflow checks Python 3.14 compilation, browser-module syntax, and the full standard-library unittest suite. `AGENTS.md` is the concise, current guide for coding-agent sessions; this plan remains the formal milestone and safety contract.
@@ -1364,10 +1364,10 @@ Completed foundations:
 Remaining deliverables:
 
 - Independently reviewed allowlisted provider egress and credential-broker design/implementation (required before any live provider request; default-deny and fail-closed)
-- OpenCode session adapter and version/auth detection
-- Session creation and async prompts
-- SSE event ingestion
-- Normalized event mapping
+- OpenCode session adapter and version/auth detection (adapter foundation implemented; exact v1.19.4 pin and auth-unavailable state are explicit)
+- Session creation and resume through the adapter
+- Async prompt submission behind a disabled-by-default execution gate
+- SSE event ingestion and normalized event mapping through the adapter
 - Permission approval cards
 - Diff retrieval
 - Cancellation and resume
