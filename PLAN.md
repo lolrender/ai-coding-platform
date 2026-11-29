@@ -35,7 +35,7 @@ Build a local-first AI coding platform inspired by OpenCode, with:
 
 - Project and file browsing
 - Source editor with save and conflict detection
-- Integrated terminal
+- Optional integrated terminal panel (secondary to the browser-based editor and AI workspace)
 - Git status, diff, history, checkpoints, and guarded rollback
 - Persistent tasks, runs, approvals, and event history
 - A normalized adapter interface that can support multiple coding engines over time
@@ -52,8 +52,10 @@ The first usable release is deliberately limited to one local user, one active a
 
 ### Product goals
 
-- Make AI coding feel like a complete local workspace rather than a chat window.
-- Keep project files, task state, approvals, and terminal sessions visible in one interface.
+- Make AI coding feel like a complete, browser-first local workspace rather than a terminal application or a chat window.
+- Make the browser UI the primary product surface: a dashboard, project browser, editor, AI task/chat workspace, visual approvals, and graphical Git/checkpoint views.
+- Keep the integrated terminal optional and secondary. It must open as a collapsible/lazy-loaded panel and must never be required for normal project, task, agent, approval, or Git workflows.
+- Keep project files, task state, approvals, and Git activity visible in one cohesive website-style interface; terminal sessions are an optional secondary tool.
 - Preserve work across failures through checkpoints and explicit handoff; cross-engine failover is a later milestone.
 - Use provider-native authentication whenever possible.
 - Support both personal local use and a later distributable product without rewriting the auth model.
@@ -577,7 +579,7 @@ Major components:
 - **Diff viewer:** unified or side-by-side diff, file navigation, checkpoint comparison.
 - **Task timeline:** user messages, agent text, tool calls, commands, file changes, errors, usage.
 - **Approval cards:** command preview, cwd, risk label, diff summary, once/turn/session choices.
-- **Terminal:** vendored xterm.js tabs, resizing, clear, kill, reconnect; loaded independently from the editor.
+- **Terminal:** optional panel with xterm.js tabs, resizing, clear, kill, and reconnect; loaded only when opened and kept secondary to the editor and AI workspace.
 - **Status bar:** engine, model, auth state, run status, checkpoint, usage, fallback.
 - **Settings:** engine order, fallback policy, theme, approval defaults, version pins.
 
