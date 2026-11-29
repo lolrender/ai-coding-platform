@@ -217,6 +217,28 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(restored.status, 200, restored.text)
         self.assertEqual((self.root / "new.txt").read_bytes(), b"checkpoint addition\n")
 
+    def test_head_change_invalidates_preview(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        self.git("commit", "--allow-empty", "--quiet", "-m", "advance HEAD after preview")
+
+        stale = self.execute(preview.json())
+        self.assertEqual(stale.status, 409)
+        self.assertEqual(stale.json()["error"]["code"], "restore_preview_stale")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
+
+    def test_branch_change_invalidates_preview(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        self.git("checkout", "--quiet", "-b", "branch-after-preview")
+
+        stale = self.execute(preview.json())
+        self.assertEqual(stale.status, 409)
+        self.assertEqual(stale.json()["error"]["code"], "restore_preview_stale")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
+
     def test_index_change_invalidates_preview(self) -> None:
         self.reset_worktree_to_base()
         preview = self.preview(["tracked.txt"])
@@ -454,6 +476,29 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(result.json()["status"], "partial_failure")
         self.assertTrue(result.json()["pre_restore_checkpoint_id"])
         self.assertEqual(list(self.root.glob(".ai-platform-restore-*")), [])
+
+    def test_restore_execution_requires_origin_auth_and_csrf(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        cases = [
+            {"cookie": False},
+            {"origin": None},
+            {"csrf": False},
+        ]
+        for options in cases:
+            with self.subTest(options=options):
+                response = self.harness.request(
+                    "POST", self.restore_url,
+                    body={
+                        "preview_token": preview.json()["preview_token"],
+                        "confirm": True,
+                        "overwrite_conflicts": [],
+                    },
+                    **options,
+                )
+                self.assertIn(response.status, (401, 403))
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
 
     def test_binary_change_is_a_conflict_and_requires_explicit_opt_in(self) -> None:
         (self.root / "tracked.txt").write_bytes(b"base tracked\n")
