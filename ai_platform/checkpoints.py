@@ -338,7 +338,11 @@ class CheckpointService:
                     503,
                     "checkpoint_ignore_failed",
                     "Git could not evaluate project ignore rules.",
-                    {"returncode": result.returncode, "truncated": bool(result.truncated)},
+                    {
+                        "returncode": result.returncode,
+                        "truncated": bool(result.truncated),
+                        "stderr": result.stderr.decode("utf-8", "replace")[:512],
+                    },
                 )
             ignored = {value for value in result.stdout.split(b"\0") if value}
 
