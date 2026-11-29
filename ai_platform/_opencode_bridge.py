@@ -100,37 +100,39 @@ def main() -> int:
     if path.exists() or path.is_symlink():
         raise RuntimeError("refusing to replace an existing bridge socket path")
 
-    child = subprocess.Popen(
-        command, stdin=subprocess.DEVNULL, stdout=None, stderr=None,
-        close_fds=True, start_new_session=False,
-    )
-    server: _UnixBridgeServer | None = None
+    # Bind the private socket before launching OpenCode so callers can observe
+    # a stable startup endpoint. Keep it listening-but-unserved until the
+    # isolated API is ready; connections queue in the Unix socket backlog and
+    # cannot race an unavailable upstream listener.
+    old_umask = os.umask(0o177)
+    try:
+        server = _UnixBridgeServer(socket_path, port)
+    finally:
+        os.umask(old_umask)
+    os.chmod(socket_path, 0o600)
+
+    child: subprocess.Popen[bytes] | None = None
     server_thread: threading.Thread | None = None
     try:
-        # Do not publish the host API socket until the isolated service is
-        # actually listening. Otherwise the host can connect during the small
-        # gap between socket creation and the server's bind(), and receive a
-        # connection reset instead of a retryable startup response.
+        child = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=None, stderr=None,
+            close_fds=True, start_new_session=False,
+        )
+
         deadline = time.monotonic() + 30.0
-        while True:
-            if child.poll() is not None:
-                raise RuntimeError(
-                    f"OpenCode exited before its API listener became ready (exit code {child.returncode})"
-                )
+        while child.poll() is None:
             try:
                 with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                     break
             except OSError:
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("OpenCode API listener did not become ready before the bridge deadline")
+                    break
                 time.sleep(0.05)
 
-        old_umask = os.umask(0o177)
-        try:
-            server = _UnixBridgeServer(socket_path, port)
-        finally:
-            os.umask(old_umask)
-        os.chmod(socket_path, 0o600)
+        # Starting accept() only after the upstream listener is ready avoids
+        # accepting a client and immediately resetting its connection.
+        # If OpenCode exits early, still let the guardian observe its exit
+        # normally; the socket is removed during cleanup below.
         server_thread = threading.Thread(
             target=server.serve_forever, name="opencode-unix-bridge", daemon=True
         )
@@ -139,16 +141,15 @@ def main() -> int:
             time.sleep(0.05)
         return child.returncode if child.returncode is not None else 1
     finally:
-        if server is not None:
-            server.shutdown()
-            server.server_close()
+        server.shutdown()
+        server.server_close()
         if server_thread is not None:
             server_thread.join(timeout=2.0)
         try:
             path.unlink()
         except FileNotFoundError:
             pass
-        if child.poll() is None:
+        if child is not None and child.poll() is None:
             child.terminate()
             try:
                 child.wait(timeout=1.0)
