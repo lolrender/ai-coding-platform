@@ -238,6 +238,7 @@ function createIdempotencyKey() {
 async function createTask(event) {
   event.preventDefault();
   if (!project) return;
+  const projectId = project.id;
   const title = el.createTitle.value.trim();
   const requestText = el.createRequest.value.trim();
   if (!title || !requestText) return;
@@ -245,13 +246,14 @@ async function createTask(event) {
   try {
     const response = await options.api(
       "POST",
-      "/api/projects/" + project.id + "/tasks",
+      "/api/projects/" + projectId + "/tasks",
       { title, request: requestText },
       { "Idempotency-Key": createIdempotencyKey() },
     );
+    if (!project || project.id !== projectId) return;
     el.createForm.reset();
     await refresh();
-    await openTask(response.task.id);
+    if (project && project.id === projectId) await openTask(response.task.id);
   } catch (error) {
     options.showError(error);
   } finally {
@@ -262,18 +264,21 @@ async function createTask(event) {
 
 async function addNote(event) {
   event.preventDefault();
-  if (!selectedTaskId) return;
+  const taskId = selectedTaskId;
+  if (!taskId) return;
   const note = el.noteInput.value.trim();
   if (!note) return;
   setBusy(el.noteButton, true);
   try {
     await options.api(
       "POST",
-      "/api/tasks/" + selectedTaskId + "/context",
+      "/api/tasks/" + taskId + "/context",
       { kind: "progress", content: { text: note } },
     );
-    el.noteForm.reset();
-    await loadDetail();
+    if (selectedTaskId === taskId) {
+      el.noteForm.reset();
+      await loadDetail();
+    }
   } catch (error) {
     options.showError(error);
   } finally {
@@ -306,11 +311,12 @@ export function initTaskPanel(config) {
       if (project) await refresh();
     },
     closeView() {
+      const wasViewing = Boolean(selectedTaskId && !el.panel.hidden);
       selectedTaskId = null;
       detailVersion += 1;
       el.panel.hidden = true;
       renderList();
-      options.onClose();
+      if (wasViewing) options.onClose();
     },
     isViewing() {
       return Boolean(selectedTaskId && !el.panel.hidden);

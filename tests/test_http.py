@@ -27,6 +27,9 @@ class StaticAndHealthTests(unittest.TestCase):
             self.assertEqual(index.status, 200)
             self.assertIn("text/html", index.headers["content-type"])
             self.assertIn("/app.js", index.text)
+            self.assertIn("/styles/task-panel.css", index.text)
+            self.assertIn('id="task-panel"', index.text)
+            self.assertIn('id="task-create-form"', index.text)
             self.assertNotIn("onclick=", index.text)
             self.assertNotIn("<style", index.text)
             for path, content_type in (
