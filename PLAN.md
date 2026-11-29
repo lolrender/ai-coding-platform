@@ -1634,9 +1634,12 @@ Mitigation:
 
 Risk: OpenCode's own threat model says its agent is not sandboxed; its permission prompts are a user-experience control, not a security boundary. Agent tools can execute shell commands, access files, and use the web.
 
+Recorded target-host preflight: bubblewrap 0.13.1 and unprivileged user namespaces are available; bubblewrap user/PID/mount/IPC/UTS/cgroup namespace smoke tests and Landlock ABI 11 succeeded. bubblewrap network namespace isolation failed in the tested seccomp context, and the user cgroup v2 mount is not writable/delegated. This is not yet a complete sandbox.
+
 Mitigation:
 
 - Never treat OpenCode permissions as process isolation.
+- Treat bubblewrap plus Landlock as a candidate filesystem/process boundary only; do not claim network isolation or aggregate cgroup resource limits.
 - Keep live execution disabled until the platform independently contains project filesystem access, credential access, child processes, network listeners, and resource use.
 - Require a startup probe for every isolation primitive and fail closed if any required primitive is unavailable.
 - Keep protocol fixtures and disabled-by-default adapter development separate from live provider execution.
