@@ -18,6 +18,7 @@ class OpenCodeFixtureHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     expected_authorization = ""
     reject_auth = False
+    health_version = "1.19.4"
     requests: list[tuple[str, str, dict[str, object] | None]] = []
 
     def log_message(self, _format: str, *_args: object) -> None:
@@ -52,7 +53,7 @@ class OpenCodeFixtureHandler(BaseHTTPRequestHandler):
             return
         self.requests.append(("GET", self.path, None))
         if self.path == "/global/health":
-            self._json(200, {"healthy": True, "version": "1.19.4"})
+            self._json(200, {"healthy": True, "version": self.health_version})
         elif self.path == "/session/status":
             self._json(200, {"ses_fixture": {"type": "idle"}})
         elif self.path == "/session/ses_fixture/message?limit=2":
@@ -123,6 +124,7 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
             f"{cls.username}:{cls.password}".encode()
         ).decode()
         OpenCodeFixtureHandler.reject_auth = False
+        OpenCodeFixtureHandler.health_version = "1.19.4"
         OpenCodeFixtureHandler.requests = []
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), OpenCodeFixtureHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -138,6 +140,7 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
     def setUp(self) -> None:
         OpenCodeFixtureHandler.requests = []
         OpenCodeFixtureHandler.reject_auth = False
+        OpenCodeFixtureHandler.health_version = "1.19.4"
         self.client = OpenCodeHTTPClient(self.port, self.password)
 
     def test_client_requires_literal_loopback_and_valid_limits(self) -> None:
@@ -149,6 +152,8 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
             OpenCodeHTTPClient(0, self.password)
         with self.assertRaises(ValueError):
             OpenCodeHTTPClient(self.port, "")
+        with self.assertRaises(ValueError):
+            OpenCodeHTTPClient(self.port, self.password, stream_timeout=0)
 
     def test_health_uses_basic_auth_and_parses_semver(self) -> None:
         health = self.client.health()
@@ -156,6 +161,11 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
         self.assertEqual(health.version, "1.19.4")
         self.assertEqual(health.version_tuple, (1, 19, 4))
         self.assertEqual(OpenCodeFixtureHandler.requests[0][:2], ("GET", "/global/health"))
+
+    def test_health_rejects_invalid_server_version(self) -> None:
+        OpenCodeFixtureHandler.health_version = "not-a-version"
+        with self.assertRaises(OpenCodeProtocolError):
+            self.client.health()
 
     def test_session_creation_and_async_prompt(self) -> None:
         session = self.client.create_session("Fixture session")
