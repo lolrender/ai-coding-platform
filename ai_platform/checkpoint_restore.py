@@ -92,11 +92,11 @@ class CheckpointRestoreService:
                 ).fetchone() if isinstance(recovery_id, str) else None
                 recovery_available = recovery_row is not None and recovery_row["status"] == "complete"
                 result["recovery_checkpoint_available"] = recovery_available
-                result["recovery_required"] = recovery_available
                 result["files_may_have_changed"] = bool(
                     result.get("files_may_have_changed") or prior_phase == "applying"
                     or result.get("next_path")
                 )
+                result["recovery_required"] = recovery_available or result["files_may_have_changed"]
                 result["message"] = (
                     "The server stopped during checkpoint restoration. Inspect the listed paths and use the pre-restore checkpoint if recovery is needed."
                 )
