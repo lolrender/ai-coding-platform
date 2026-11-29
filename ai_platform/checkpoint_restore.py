@@ -3,6 +3,7 @@ from __future__ import annotations
 import difflib
 import errno
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -567,6 +568,11 @@ class CheckpointRestoreService:
                     "preview_diff_sha256": diff_hash,
                     "paths": path_rows,
                 }
+                payload["payload_hmac_sha256"] = hmac.new(
+                    token.encode("ascii"),
+                    _json(payload).encode("utf-8"),
+                    hashlib.sha256,
+                ).hexdigest()
                 with self.database.connect() as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     now = time.time()
@@ -896,7 +902,17 @@ class CheckpointRestoreService:
                 if row["expires_at"] <= time.time():
                     raise AppError(409, "restore_preview_expired", "The restore preview expired; create a new preview.")
                 payload = json.loads(row["payload_json"])
-                if hashlib.sha256(_json(payload["paths"]).encode("utf-8")).hexdigest() != payload.get("preview_diff_sha256"):
+                stored_payload_hmac = payload.pop("payload_hmac_sha256", None)
+                expected_payload_hmac = hmac.new(
+                    token_bytes,
+                    _json(payload).encode("utf-8"),
+                    hashlib.sha256,
+                ).hexdigest()
+                if (
+                    not isinstance(stored_payload_hmac, str)
+                    or not hmac.compare_digest(stored_payload_hmac, expected_payload_hmac)
+                    or hashlib.sha256(_json(payload["paths"]).encode("utf-8")).hexdigest() != payload.get("preview_diff_sha256")
+                ):
                     raise AppError(409, "restore_preview_corrupt", "The saved restore preview failed its integrity check.")
                 if approved != payload["overwrite_conflicts"]:
                     raise AppError(400, "restore_conflict_confirmation_mismatch", "The confirmed conflict paths do not match the preview.")
