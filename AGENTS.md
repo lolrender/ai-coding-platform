@@ -26,7 +26,7 @@ A local-first AI-assisted coding platform. The current application provides a lo
 - M1 local foundation is present.
 - Task/run persistence and provider-neutral agent contracts are present; the fake adapter is a test aid, not a real coding agent.
 - Workspace backend includes create, review, apply, recovery inspection/finalization, and discard operations.
-- `create_server()` wires `WorkspaceService`. The HTTP server currently exposes authenticated GET routes for workspace metadata, changes, and recovery inspection. Do not assume create/review/apply/finalize/discard are exposed over HTTP; inspect route dispatch before extending it.
+- `create_server()` wires `WorkspaceService`. The HTTP layer exposes the full per-run lifecycle: create, metadata, changes, review, apply, recovery inspection, finalize, and discard. Every mutation requires the validated local Origin, an authenticated session, and a valid CSRF token.
 - The frontend is still an M1-style local editor. Task/run and workspace workflows are not yet a complete user-facing agent experience.
 - Real provider execution is **NO-GO**. Network isolation, listener containment, credential isolation, process supervision/cancellation, and fail-closed resource controls have not been independently proven. Keep real provider execution disabled. Never fall back to unrestricted host networking or pass secrets to an agent.
 
@@ -42,7 +42,7 @@ A local-first AI-assisted coding platform. The current application provides a lo
 - Avoid adding generated audit/report documents to the repository. Keep concise, actionable engineering guidance instead.
 
 ## Tests and checks
-Run focused tests first, then the full suite when practical:
+GitHub Actions runs the complete standard-library test suite on Python 3.14 for pushes to `main` and pull requests targeting `main`. Run focused tests first, then the full suite locally when practical:
 ```sh
 python3 -m unittest tests.test_workspaces tests.test_http -v
 python3 -m unittest discover -s tests -v
