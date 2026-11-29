@@ -1,10 +1,21 @@
 # AI Coding Platform — Implementation Plan
 
-**Status:** Revised proposal; implementation not started  
-**Repository:** `/home/jaden/Projects/ai-coding-platform`  
+**Status:** Implementation in progress; milestone gates remain enforced  
+**Repository:** `lolrender/ai-coding-platform` (private GitHub repository)  
 **Target:** Local-first, lightweight, dark-themed web platform for AI-assisted coding  
-**Primary hardware:** Arch Linux XFCE Chromebook, Intel Celeron N4020, 4 GB RAM  
-**Current repository state:** No commits or tracked files; this plan is the only untracked file
+**Primary hardware:** Arch Linux XFCE Chromebook, Intel Celeron N4020, approximately 4 GB RAM  
+**Last verified main commit at this update:** `87d162a3182c2f50aa79f419790133118866f7f1`
+
+### Current delivery snapshot (2026-11-28)
+
+- **M1 — Secure local foundation:** implemented. The repository includes loopback HTTP/session security, project registration and browsing, bounded file operations, SQLite persistence, SSE, and regression coverage.
+- **Editor and Git inspection:** implemented. Supported text files can be edited with conflict-aware saving; Git status, history, and diff use the controlled inspection layer.
+- **M2.4B — Workspace HTTP lifecycle:** implemented. The authenticated API exposes per-run workspace creation, inspection, review, selected apply, recovery inspection/finalization, and discard. Filesystem and recovery safeguards remain in `WorkspaceService`.
+- **M2.5 — Task planning/history UI:** implemented. The UI can create task records, append context/progress notes, and inspect activity, run records, and approval history. The UI does not create run records or launch provider processes.
+- **M2 — NOT COMPLETE:** the formal Git checkpoint and guarded-restore requirements in `M2-IMPLEMENTATION-PLAN.md` and `M2-SAFETY-ADDENDUM.md` are not implemented. Checkpoint/restore must not be described as available. M2 acceptance remains closed until the complete safety and regression contract is met.
+- **M3–M7:** not started. OpenCode/provider execution, PTY terminal, additional providers, and failover remain gated. Real provider execution is currently **NO-GO**.
+
+The GitHub Actions workflow checks Python 3.14 compilation, browser-module syntax, and the full standard-library unittest suite. `AGENTS.md` is the concise, current guide for coding-agent sessions; this plan remains the formal milestone and safety contract.
 
 **Revision note (2026-10-25):** This revision keeps the architecture and goals, while tightening delivery and safety boundaries:
 
@@ -1904,8 +1915,12 @@ After the first release, and only after the relevant verification gate:
 
 ---
 
-## 18. Approval Gate
+## 18. Implementation Authorization and Remaining Gates
 
-This document is a plan only. No application code, configuration, packages, or additional files should be created until the user explicitly approves implementation.
+The user explicitly authorized implementation and direct repository changes in the current project conversation on **November 28, 2026**. This supersedes the original pre-implementation approval requirement above the plan's history. It does not waive milestone acceptance, regression tests, or the security requirements in this document and the M2 safety addenda.
 
-Recommended first implementation step: **M1 — Secure local foundation**, limited to the server, database, security boundary, project registry, file browser, read-only UI shell, and their tests. M1 must not include adapter execution, PTY creation, agent execution, or project file writes. No engine is described as supported until its verification gate and milestone acceptance are complete.
+**Next formal milestone:** Finish M2's missing Git checkpoint and guarded-restore acceptance only if the requirements in `M2-IMPLEMENTATION-PLAN.md` §12 and `M2-SAFETY-ADDENDUM.md` can be enforced and tested. The project must retain read-only Git behavior and explicitly report a blocker rather than weaken the design if any requirement cannot be proven. Do not mark M2 complete while checkpoint/restore remains absent.
+
+**M3 remains locked** until M2 acceptance passes. Real provider execution additionally remains **NO-GO** until process isolation, listener/network containment, credential handling, cancellation, and resource controls are implemented and independently tested. Provider support must not be claimed without current official-documentation, protocol, terms, authentication, and live-smoke verification for the selected version and mode.
+
+Each milestone must be implemented on its own branch, reviewed against its contracts, tested on CI, and merged only when its acceptance criteria pass. Preserve existing user data and work; do not use force pushes or destructive cleanup. Keep generated audit/report clutter out of the repository.
