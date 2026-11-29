@@ -89,6 +89,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
                 "confirm": True,
                 "overwrite_conflicts": conflicts or [],
             },
+            timeout=30.0,
         )
 
     def test_empty_selection_discovers_the_complete_delta(self) -> None:
