@@ -317,7 +317,7 @@ class TestGitRunnerStdin(BaseGitTest):
                     source.seek(0)
                     result = runner.run(
                         repo.project,
-                        ["hash-object", "-w", "--stdin", "--path=payload.bin", "--no-filters"],
+                        ["hash-object", "-w", "--stdin", "--no-filters"],
                         stdin_fd=source.fileno(),
                     )
                 self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
