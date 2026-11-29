@@ -2127,7 +2127,7 @@ def get_status(runner: GitRunner, project_root: Path, config: Config):
     try:
         res = runner.run(project_root, ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=all", "--find-renames"])
     except AppError as e:
-        if e.status in (504, 503):
+        if e.status in (504, 503) or e.code == "git_timeout":
             raise e
         return {"available": False, "reason": "git_unavailable"}
     if res.truncated or len(res.stdout) >= config.max_git_output_bytes:
