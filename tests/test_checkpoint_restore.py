@@ -117,9 +117,10 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(path["status"], "conflict")
         self.assertIn("unstaged", path["conflict_reasons"])
 
-        refused = self.execute(preview.json())
-        self.assertEqual(refused.status, 409)
-        self.assertEqual(refused.json()["error"]["code"], "restore_conflicts_unapproved")
+        skipped = self.execute(preview.json())
+        self.assertEqual(skipped.status, 200, skipped.text)
+        self.assertEqual(skipped.json()["status"], "completed_with_skips")
+        self.assertEqual(skipped.json()["paths"][0]["status"], "skipped_conflict")
         self.assertEqual((self.root / "tracked.txt").read_bytes(), b"local divergent edit\n")
 
         approved = self.preview(["tracked.txt"], ["tracked.txt"])
