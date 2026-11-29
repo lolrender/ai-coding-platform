@@ -75,6 +75,20 @@
             <p id="file-empty" class="empty-note">Select a project to browse its files.</p>
           </section>
 
+          <section id="checkpoint-section" class="sidebar-section checkpoint-section">
+            <div class="section-heading">
+              <h2>Checkpoints</h2>
+              <span id="checkpoint-count" class="count">0</span>
+            </div>
+            <button id="create-checkpoint-button" type="button" class="secondary" disabled>Create checkpoint</button>
+            <ul id="checkpoint-list" class="checkpoint-list"></ul>
+            <p id="checkpoint-empty" class="empty-note">Select a project to view its checkpoints.</p>
+            <section id="restore-recovery-section" class="restore-recovery-section" hidden>
+              <h3>Restore recovery</h3>
+              <ul id="restore-recovery-list" class="checkpoint-list"></ul>
+            </section>
+          </section>
+
           <section class="sidebar-section task-sidebar">
             <div class="section-heading">
               <h2>Tasks</h2>
@@ -112,6 +126,35 @@
           <div id="welcome-panel" class="welcome-panel">
             <p>Select a registered project, then choose a text file to read, or open a task to review its plan and history.</p>
           </div>
+          <section id="restore-panel" class="restore-panel" hidden aria-live="polite">
+            <div class="restore-toolbar">
+              <div>
+                <p class="task-eyebrow">Checkpoint recovery</p>
+                <h3 id="restore-title">Restore preview</h3>
+              </div>
+              <button id="restore-cancel-button" type="button" class="ghost">Close</button>
+            </div>
+            <p id="restore-warning" class="restore-warning"></p>
+            <p id="restore-status" class="restore-status" aria-live="polite"></p>
+            <ul id="restore-path-list" class="restore-path-list"></ul>
+            <div class="button-row">
+              <button id="restore-review-button" type="button" class="primary" disabled>Review selected paths</button>
+            </div>
+            <section id="restore-final-panel" class="restore-final-panel" hidden>
+              <h4>Final review</h4>
+              <p id="restore-final-warning" class="restore-warning"></p>
+              <div id="restore-diff-list" class="restore-diff-list"></div>
+              <div class="button-row">
+                <button id="restore-confirm-button" type="button" class="danger">Confirm restore</button>
+                <button id="restore-back-button" type="button" class="ghost">Change selection</button>
+              </div>
+            </section>
+            <section id="restore-result-panel" class="restore-result-panel" hidden>
+              <h4 id="restore-result-title">Restore result</h4>
+              <p id="restore-result-note"></p>
+              <ul id="restore-result-list" class="restore-result-list"></ul>
+            </section>
+          </section>
           <section id="task-panel" class="task-panel" hidden aria-live="polite">
             <div class="task-panel-toolbar">
               <div>

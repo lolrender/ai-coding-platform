@@ -23,6 +23,28 @@ const el = {
   fileList: document.querySelector("#file-list"),
   fileEmpty: document.querySelector("#file-empty"),
   removeProject: document.querySelector("#remove-project"),
+  checkpointCount: document.querySelector("#checkpoint-count"),
+  checkpointList: document.querySelector("#checkpoint-list"),
+  checkpointEmpty: document.querySelector("#checkpoint-empty"),
+  restoreRecoverySection: document.querySelector("#restore-recovery-section"),
+  restoreRecoveryList: document.querySelector("#restore-recovery-list"),
+  createCheckpoint: document.querySelector("#create-checkpoint-button"),
+  restorePanel: document.querySelector("#restore-panel"),
+  restoreTitle: document.querySelector("#restore-title"),
+  restoreWarning: document.querySelector("#restore-warning"),
+  restoreStatus: document.querySelector("#restore-status"),
+  restorePathList: document.querySelector("#restore-path-list"),
+  restoreReviewButton: document.querySelector("#restore-review-button"),
+  restoreFinalPanel: document.querySelector("#restore-final-panel"),
+  restoreFinalWarning: document.querySelector("#restore-final-warning"),
+  restoreDiffList: document.querySelector("#restore-diff-list"),
+  restoreConfirmButton: document.querySelector("#restore-confirm-button"),
+  restoreBackButton: document.querySelector("#restore-back-button"),
+  restoreCancelButton: document.querySelector("#restore-cancel-button"),
+  restoreResultPanel: document.querySelector("#restore-result-panel"),
+  restoreResultTitle: document.querySelector("#restore-result-title"),
+  restoreResultNote: document.querySelector("#restore-result-note"),
+  restoreResultList: document.querySelector("#restore-result-list"),
   viewerProject: document.querySelector("#viewer-project"),
   viewerTitle: document.querySelector("#viewer-title"),
   viewerMeta: document.querySelector("#viewer-meta"),
@@ -65,6 +87,11 @@ const state = {
   pollInFlight: false,
   pollToken: 0,
   lastNotifiedStatSha: null,
+  checkpoints: [],
+  restoreOperations: [],
+  selectedCheckpoint: null,
+  restoreDiscovery: null,
+  restoreFinal: null,
 };
 
 const taskPanel = initTaskPanel({
@@ -97,7 +124,16 @@ function setStatus(text, kind) {
 
 function showError(error) {
   const code = error instanceof ApiError && error.code ? ` (${error.code})` : "";
-  el.errorBanner.textContent = `${error.message}${code}`;
+  const details = error instanceof ApiError && error.details ? error.details : {};
+  const affected = [
+    ...(Array.isArray(details.uncovered_paths) ? details.uncovered_paths : []),
+    ...(Array.isArray(details.mismatched_paths) ? details.mismatched_paths : []),
+    ...(Array.isArray(details.paths) ? details.paths : []),
+  ];
+  const pathNote = affected.length
+    ? ` Affected paths: ${affected.slice(0, 8).join(", ")}${affected.length > 8 ? ", …" : ""}.`
+    : "";
+  el.errorBanner.textContent = `${error.message}${code}${pathNote}`;
   el.errorBanner.hidden = false;
 }
 
@@ -243,6 +279,15 @@ function showLogin(message) {
   state.fileInfo = null;
   state.lastStat = null;
   state.lastNotifiedStatSha = null;
+  state.checkpoints = [];
+  state.selectedCheckpoint = null;
+  state.restoreDiscovery = null;
+  state.restoreFinal = null;
+  if (el.checkpointList) el.checkpointList.replaceChildren();
+  if (el.checkpointCount) el.checkpointCount.textContent = "0";
+  if (el.checkpointEmpty) el.checkpointEmpty.hidden = false;
+  if (el.createCheckpoint) el.createCheckpoint.disabled = true;
+  if (el.restorePanel) el.restorePanel.hidden = true;
   state.pollToken += 1;
   taskPanel.reset();
   hideConflict();
@@ -372,8 +417,10 @@ async function selectProject(project, markOpened) {
       showError(error);
     }
   }
+  if (el.createCheckpoint) el.createCheckpoint.disabled = false;
   await loadDirectory("");
   await taskPanel.setProject(state.selectedProject);
+  await loadCheckpoints();
 }
 
 async function loadDirectory(path) {
@@ -580,6 +627,12 @@ window.addEventListener("beforeunload", (e) => {
 });
 
 function resetViewer() {
+  if (el.restorePanel) el.restorePanel.hidden = true;
+  if (el.restoreFinalPanel) el.restoreFinalPanel.hidden = true;
+  if (el.restoreResultPanel) el.restoreResultPanel.hidden = true;
+  state.selectedCheckpoint = null;
+  state.restoreDiscovery = null;
+  state.restoreFinal = null;
   el.fileContent.hidden = true;
   el.fileContent.textContent = "";
   if (el.editorHost) el.editorHost.hidden = true;
@@ -617,6 +670,11 @@ function clearSelection() {
   el.viewerMeta.textContent = "";
   el.removeProject.hidden = true;
   el.fileCount.textContent = "";
+  if (el.createCheckpoint) el.createCheckpoint.disabled = true;
+  state.checkpoints = [];
+  if (el.checkpointList) el.checkpointList.replaceChildren();
+  if (el.checkpointCount) el.checkpointCount.textContent = "0";
+  if (el.checkpointEmpty) el.checkpointEmpty.hidden = false;
 }
 
 async function previewProject(event) {
@@ -796,11 +854,424 @@ async function refreshAll() {
   }
 }
 
+async function loadCheckpoints() {
+  const project = state.selectedProject;
+  if (!project) return;
+  try {
+    const data = await api("GET", `/api/projects/${project.id}/checkpoints`);
+    if (!state.selectedProject || state.selectedProject.id !== project.id) return;
+    state.checkpoints = data.checkpoints || [];
+    renderCheckpoints();
+    await loadRestoreOperations(project.id);
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function loadRestoreOperations(projectId) {
+  try {
+    const data = await api("GET", `/api/projects/${projectId}/restore-operations`);
+    if (!state.selectedProject || state.selectedProject.id !== projectId) return;
+    state.restoreOperations = data.operations || [];
+    renderRestoreOperations();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function renderRestoreOperations() {
+  if (!el.restoreRecoverySection || !el.restoreRecoveryList) return;
+  el.restoreRecoveryList.replaceChildren();
+  const rows = state.restoreOperations || [];
+  el.restoreRecoverySection.hidden = rows.length === 0;
+  for (const operation of rows) {
+    const result = operation.result || {};
+    const item = document.createElement("li");
+    const detail = document.createElement("p");
+    detail.className = "checkpoint-meta";
+    const stateLabel = result.status === "interrupted"
+      ? "Interrupted restore"
+      : result.status === "executing"
+        ? "Restore in progress"
+        : "Restore needs attention";
+    detail.textContent = `${stateLabel} · ${result.phase || operation.state}`;
+    item.append(detail);
+    for (const pathResult of (result.paths || []).slice(-8)) {
+      const pathNote = document.createElement("p");
+      pathNote.className = "restore-path-meta";
+      pathNote.textContent = `${pathResult.path || "Repository"} · ${pathResult.status}${pathResult.reason ? ` · ${Array.isArray(pathResult.reason) ? pathResult.reason.join(", ") : pathResult.reason}` : ""}`;
+      item.append(pathNote);
+    }
+    if (result.next_path) {
+      const uncertain = document.createElement("p");
+      uncertain.className = "restore-path-meta";
+      uncertain.textContent = `The operation may have stopped while changing: ${result.next_path}`;
+      item.append(uncertain);
+    }
+    const recoveryId = result.pre_restore_checkpoint_id;
+    if (recoveryId && operation.recovery_checkpoint_available) {
+      const checkpoint = state.checkpoints.find(row => row.id === recoveryId);
+      const note = document.createElement("p");
+      note.className = "restore-path-meta";
+      note.textContent = `Pre-restore checkpoint: ${recoveryId}`;
+      item.append(note);
+      if (checkpoint) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "checkpoint-button";
+        button.textContent = "Review recovery checkpoint";
+        button.addEventListener("click", () => void openCheckpointRestore(checkpoint));
+        item.append(button);
+      }
+    } else {
+      const note = document.createElement("p");
+      note.className = "restore-path-meta";
+      note.textContent = recoveryId
+        ? `Recovery checkpoint ${recoveryId} is not complete or could not be verified. Do not assume the affected files are recoverable.`
+        : "No complete pre-restore checkpoint was recorded. Inspect the project files before continuing.";
+      item.append(note);
+    }
+    el.restoreRecoveryList.append(item);
+  }
+}
+
+function renderCheckpoints() {
+  if (!el.checkpointList) return;
+  el.checkpointList.replaceChildren();
+  const rows = state.checkpoints || [];
+  if (el.checkpointCount) el.checkpointCount.textContent = String(rows.length);
+  if (el.checkpointEmpty) {
+    el.checkpointEmpty.hidden = rows.length > 0;
+    el.checkpointEmpty.textContent = state.selectedProject
+      ? "No checkpoints yet."
+      : "Select a project to view its checkpoints.";
+  }
+  for (const checkpoint of rows) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "checkpoint-button";
+    const name = document.createElement("span");
+    name.className = "checkpoint-name";
+    name.textContent = checkpoint.status === "complete" ? "Complete checkpoint" : "Incomplete checkpoint";
+    const meta = document.createElement("span");
+    meta.className = "checkpoint-meta";
+    const date = checkpoint.created_at || "Unknown date";
+    meta.textContent = `${date} · ${checkpoint.file_count} files · ${formatSize(checkpoint.byte_count || 0)}`;
+    button.append(name, meta);
+    button.disabled = false;
+    button.title = checkpoint.status === "complete"
+      ? "Preview a guarded restore"
+      : "Inspect why this checkpoint is incomplete";
+    button.addEventListener("click", () => void openCheckpointRestore(checkpoint));
+    item.append(button);
+    el.checkpointList.append(item);
+  }
+}
+
+async function createCheckpoint() {
+  const project = state.selectedProject;
+  if (!project || !el.createCheckpoint) return;
+  hideError();
+  setBusy(el.createCheckpoint, true);
+  try {
+    const created = await api("POST", `/api/projects/${project.id}/checkpoints`, {});
+    await loadCheckpoints();
+    if (created.status === "incomplete") {
+      showError(new ApiError(409, "checkpoint_incomplete", "Checkpoint created, but unsupported paths were skipped. It is inspection-only."));
+    }
+  } catch (error) {
+    showError(error);
+  } finally {
+    setBusy(el.createCheckpoint, false);
+  }
+}
+
+function restoreEndpoint(checkpointId, suffix) {
+  return `/api/projects/${state.selectedProject.id}/checkpoints/${checkpointId}${suffix ? `/${suffix}` : ""}`;
+}
+
+async function openCheckpointRestore(checkpoint) {
+  if (!state.selectedProject) return;
+  if (state.dirty && !window.confirm("Opening checkpoint recovery will discard the current unsaved editor buffer. Continue?")) {
+    return;
+  }
+  hideError();
+  taskPanel.closeView();
+  resetViewer();
+  state.selectedCheckpoint = checkpoint;
+  el.welcomePanel.hidden = true;
+  el.restorePanel.hidden = false;
+  el.viewerTitle.textContent = "Checkpoint recovery";
+  el.viewerMeta.textContent = checkpoint.created_at || "";
+  el.restoreTitle.textContent = "Review checkpoint changes";
+  el.restoreWarning.textContent = "This is a read-only discovery preview. No project files will change until you explicitly confirm the final restore.";
+  el.restoreStatus.textContent = "Building restore preview…";
+  el.restorePathList.hidden = false;
+  el.restoreReviewButton.parentElement.hidden = false;
+  el.restorePathList.replaceChildren();
+  el.restoreFinalPanel.hidden = true;
+  el.restoreResultPanel.hidden = true;
+  el.restoreReviewButton.disabled = true;
+  try {
+    const detail = await api("GET", restoreEndpoint(checkpoint.id, ""));
+    if (!detail.restore_allowed) {
+      el.restoreStatus.textContent = "This checkpoint is incomplete and cannot be restored.";
+      const unsupported = detail.manifest && detail.manifest.unsupported_paths
+        ? detail.manifest.unsupported_paths
+        : [];
+      for (const row of unsupported) {
+        const li = document.createElement("li");
+        li.className = "restore-path-row";
+        li.textContent = `${row.path} · ${row.reason}`;
+        el.restorePathList.append(li);
+      }
+      return;
+    }
+    const preview = await api("POST", restoreEndpoint(checkpoint.id, "restore-preview"), {
+      selected_paths: [],
+      overwrite_conflicts: [],
+    });
+    if (!state.selectedCheckpoint || state.selectedCheckpoint.id !== checkpoint.id) return;
+    state.restoreDiscovery = preview;
+    renderRestoreSelection(preview);
+  } catch (error) {
+    el.restoreStatus.textContent = "";
+    showError(error);
+  }
+}
+
+function renderRestoreSelection(preview) {
+  el.restorePathList.hidden = false;
+  el.restoreReviewButton.parentElement.hidden = false;
+  el.restorePathList.replaceChildren();
+  el.restoreFinalPanel.hidden = true;
+  el.restoreResultPanel.hidden = true;
+  for (const row of preview.paths || []) {
+    const item = document.createElement("li");
+    item.className = "restore-path-row";
+    const selectLabel = document.createElement("label");
+    selectLabel.className = "restore-choice";
+    const select = document.createElement("input");
+    select.type = "checkbox";
+    select.checked = row.status !== "not_restorable";
+    select.disabled = row.status === "not_restorable";
+    select.dataset.restoreSelect = "true";
+    select.value = row.path;
+    const title = document.createElement("span");
+    title.textContent = `${row.path} · ${row.action} · ${row.status}`;
+    selectLabel.append(select, title);
+    item.append(selectLabel);
+
+    if (row.index_effect) {
+      const indexNote = document.createElement("p");
+      indexNote.className = "restore-path-meta";
+      indexNote.textContent = `Git index consequence: ${row.index_effect}`;
+      item.append(indexNote);
+    }
+
+    if (row.conflict) {
+      const approveLabel = document.createElement("label");
+      approveLabel.className = "restore-choice";
+      const approve = document.createElement("input");
+      approve.type = "checkbox";
+      approve.checked = false;
+      approve.disabled = row.status === "not_restorable";
+      approve.dataset.restoreApprove = "true";
+      approve.value = row.path;
+      const approveText = document.createElement("span");
+      approveText.textContent = `Explicitly allow overwriting this conflict (${(row.conflict_reasons || []).join(", ")})`;
+      approveLabel.append(approve, approveText);
+      item.append(approveLabel);
+      select.addEventListener("change", () => {
+        approve.disabled = !select.checked || row.status === "not_restorable";
+        if (!select.checked) approve.checked = false;
+      });
+    }
+    if (row.reason) {
+      const reason = document.createElement("p");
+      reason.className = "restore-path-meta";
+      reason.textContent = `Not restorable: ${row.reason}`;
+      item.append(reason);
+    }
+    if (row.diff) {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = "Show proposed diff";
+      const diff = document.createElement("pre");
+      diff.textContent = row.diff;
+      details.append(summary, diff);
+      item.append(details);
+    } else if (row.binary) {
+      const note = document.createElement("p");
+      note.className = "restore-path-meta";
+      note.textContent = "Binary change: exact text diff is unavailable. Explicit per-path approval is required.";
+      item.append(note);
+    }
+    el.restorePathList.append(item);
+  }
+  el.restoreStatus.textContent = `${preview.paths.length} changed paths. Select the paths to restore; conflicts remain skipped unless individually approved.`;
+  el.restoreReviewButton.disabled = preview.paths.length === 0;
+}
+
+async function reviewSelectedRestore() {
+  const project = state.selectedProject;
+  const checkpoint = state.selectedCheckpoint;
+  if (!project || !checkpoint) return;
+  const selectedPaths = [...el.restorePathList.querySelectorAll("[data-restore-select]:checked")].map(input => input.value);
+  const approvedConflicts = [...el.restorePathList.querySelectorAll("[data-restore-approve]:checked")].map(input => input.value);
+  if (!selectedPaths.length) {
+    showError(new ApiError(400, "restore_empty_selection", "Select at least one restorable path."));
+    return;
+  }
+  setBusy(el.restoreReviewButton, true);
+  try {
+    const preview = await api("POST", restoreEndpoint(checkpoint.id, "restore-preview"), {
+      selected_paths: selectedPaths,
+      overwrite_conflicts: approvedConflicts,
+    });
+    state.restoreFinal = preview;
+    renderFinalRestorePreview(preview);
+  } catch (error) {
+    showError(error);
+  } finally {
+    setBusy(el.restoreReviewButton, false);
+  }
+}
+
+function renderFinalRestorePreview(preview) {
+  el.restorePathList.hidden = true;
+  el.restoreReviewButton.parentElement.hidden = true;
+  el.restoreDiffList.replaceChildren();
+  for (const row of preview.paths || []) {
+    const item = document.createElement("section");
+    item.className = "restore-diff-item";
+    const title = document.createElement("h5");
+    title.textContent = `${row.path} · ${row.action} · ${row.status}`;
+    item.append(title);
+    const meta = document.createElement("p");
+    meta.className = "restore-path-meta";
+    meta.textContent = row.conflict
+      ? `Conflict: ${(row.conflict_reasons || []).join(", ")}${preview.overwrite_conflicts.includes(row.path) ? " · explicitly approved" : " · will be skipped"}`
+      : "No conflict detected at preview time.";
+    item.append(meta);
+    if (row.index_effect) {
+      const indexNote = document.createElement("p");
+      indexNote.className = "restore-path-meta";
+      indexNote.textContent = `Git index consequence: ${row.index_effect}`;
+      item.append(indexNote);
+    }
+    const diff = document.createElement("pre");
+    diff.textContent = row.diff || (row.binary ? "Binary content; text diff unavailable." : "No text diff available.");
+    item.append(diff);
+    el.restoreDiffList.append(item);
+  }
+  const willWrite = preview.paths.some(row =>
+    row.status !== "already_target" && (!row.conflict || preview.overwrite_conflicts.includes(row.path))
+  );
+  el.restoreFinalWarning.textContent = willWrite
+    ? "Final preview is bound to the current HEAD, index, selected paths, and affected file states. It expires in five minutes. A complete pre-restore checkpoint is created before the first write. The Git index and branch are never restored."
+    : "No selected path requires a file write. Unapproved conflicts will be skipped, and no recovery checkpoint will be created. The Git index and branch are never restored.";
+  el.restoreFinalPanel.hidden = false;
+  el.restoreResultPanel.hidden = true;
+  el.restoreConfirmButton.disabled = false;
+  el.restoreStatus.textContent = `Final review ready · ${preview.selected_paths.length} selected paths · ${preview.overwrite_conflicts.length} conflict approvals.`;
+}
+
+async function confirmCheckpointRestore() {
+  const project = state.selectedProject;
+  const checkpoint = state.selectedCheckpoint;
+  const preview = state.restoreFinal;
+  if (!project || !checkpoint || !preview) return;
+  const skipped = preview.paths.filter(row => row.conflict && !preview.overwrite_conflicts.includes(row.path)).length;
+  const willWrite = preview.paths.some(row =>
+    row.status !== "already_target" && (!row.conflict || preview.overwrite_conflicts.includes(row.path))
+  );
+  const recoveryMessage = willWrite
+    ? "A complete pre-restore checkpoint will be created before the first write."
+    : "No file writes are needed, so no recovery checkpoint will be created.";
+  const message = `Restore ${preview.selected_paths.length} selected paths? ${recoveryMessage} ${preview.overwrite_conflicts.length} conflicting paths are approved for overwrite; ${skipped} unapproved conflicts will be skipped. The Git index, HEAD, and branch will not be changed.`;
+  if (!window.confirm(message)) return;
+  setBusy(el.restoreConfirmButton, true);
+  let completed = false;
+  try {
+    const result = await api("POST", restoreEndpoint(checkpoint.id, "restore"), {
+      preview_token: preview.preview_token,
+      confirm: true,
+      overwrite_conflicts: preview.overwrite_conflicts,
+    });
+    completed = true;
+    el.restoreResultPanel.hidden = false;
+    el.restoreResultTitle.textContent = result.status === "partial_failure"
+      ? "Restore stopped with errors"
+      : result.status === "completed_with_skips"
+        ? "Restore finished with conflicts skipped"
+        : "Restore finished";
+    el.restoreResultNote.textContent = result.pre_restore_checkpoint_id
+      ? `Recovery checkpoint: ${result.pre_restore_checkpoint_id}. It protects supported working-tree bytes only, not the Git index or staged/unstaged distinction.`
+      : "No file writes were needed, so no pre-restore checkpoint was created.";
+    el.restoreResultList.replaceChildren();
+    for (const row of result.paths || []) {
+      const li = document.createElement("li");
+      li.textContent = `${row.path || "Repository"} · ${row.status}${row.reason ? ` · ${Array.isArray(row.reason) ? row.reason.join(", ") : row.reason}` : ""}`;
+      if (row.index_effect) li.textContent += ` · Git index consequence: ${row.index_effect}`;
+      el.restoreResultList.append(li);
+    }
+    el.restoreStatus.textContent = `Restore result: ${result.status}. HEAD preserved: ${result.head_preserved}. Index preserved: ${result.index_preserved}.`;
+    el.restoreConfirmButton.disabled = true;
+    await loadCheckpoints();
+  } catch (error) {
+    showError(error);
+    if (error && typeof error.code === "string" && error.code.startsWith("restore_")) {
+      state.restoreFinal = null;
+      el.restoreConfirmButton.disabled = true;
+      el.restoreFinalPanel.hidden = true;
+      el.restorePathList.hidden = false;
+      el.restoreReviewButton.parentElement.hidden = false;
+      el.restoreReviewButton.disabled = false;
+      if ([
+        "restore_recovery_required",
+        "restore_stopped_with_recovery_point",
+        "restore_recovery_checkpoint_incomplete",
+        "restore_recovery_checkpoint_failed",
+        "restore_recovery_coverage_incomplete",
+      ].includes(error.code)) {
+        await loadCheckpoints();
+      }
+    }
+  } finally {
+    setBusy(el.restoreConfirmButton, false);
+    if (completed) el.restoreConfirmButton.disabled = true;
+  }
+}
+
+function closeRestorePanel() {
+  state.selectedCheckpoint = null;
+  state.restoreDiscovery = null;
+  state.restoreFinal = null;
+  el.restorePanel.hidden = true;
+  el.welcomePanel.hidden = false;
+  el.viewerTitle.textContent = "Choose a file";
+  el.viewerMeta.textContent = "";
+}
+
 el.loginForm.addEventListener("submit", login);
 el.projectForm.addEventListener("submit", previewProject);
 el.registerButton.addEventListener("click", registerProject);
 el.cancelPreview.addEventListener("click", cancelPreview);
 el.removeProject.addEventListener("click", removeSelectedProject);
+el.createCheckpoint.addEventListener("click", () => void createCheckpoint());
+el.restoreReviewButton.addEventListener("click", () => void reviewSelectedRestore());
+el.restoreConfirmButton.addEventListener("click", () => void confirmCheckpointRestore());
+el.restoreBackButton.addEventListener("click", () => {
+  state.restoreFinal = null;
+  el.restoreFinalPanel.hidden = true;
+  el.restorePathList.hidden = false;
+  el.restoreReviewButton.parentElement.hidden = false;
+  el.restoreReviewButton.disabled = false;
+  el.restoreStatus.textContent = "Adjust the selection and review it again.";
+});
+el.restoreCancelButton.addEventListener("click", closeRestorePanel);
 async function doSave() {
   if (!state.fileInfo || !state.selectedProject) return;
   if (!state.editorAvailable || !state.editor) {

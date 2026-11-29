@@ -79,7 +79,7 @@ class CheckpointApiTests(unittest.TestCase):
         self.assertEqual(response.status, 201, response.text)
         checkpoint = response.json()
         self.assertEqual(checkpoint["status"], "complete")
-        self.assertFalse(checkpoint["restore_allowed"])
+        self.assertTrue(checkpoint["restore_allowed"])
         self.assertEqual(checkpoint["project_id"], self.project["id"])
         self.assertTrue(checkpoint["ref_name"].startswith(
             f"refs/ai-platform/checkpoints/{self.project['id']}/"

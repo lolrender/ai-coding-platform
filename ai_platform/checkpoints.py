@@ -90,7 +90,7 @@ class CheckpointService:
         self.config = config
         self.event_hub = event_hub
         self.runner = git_service.GitRunner(config)
-        self._locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
+        self._locks: dict[str, threading.RLock] = defaultdict(threading.RLock)
 
     def _check_quota(self, project_id: str, byte_count: int = 0) -> None:
         with self.database.connect() as connection:
@@ -661,7 +661,7 @@ class CheckpointService:
                 ),
             )
 
-    def create(self, project_id: str) -> dict[str, Any]:
+    def create(self, project_id: str, *, checkpoint_id: str | None = None) -> dict[str, Any]:
         project = self.projects.require(project_id)
         with self._locks[project_id]:
             # Reject already exhausted quotas before walking or hashing the project.
@@ -678,7 +678,11 @@ class CheckpointService:
                 raise AppError(409, "checkpoint_repository_unsupported", "The registered project is not a supported Git working tree.", {"reason": classification.get("reason")})
 
             root_fd, root_signature = self._open_root(canonical)
-            checkpoint_id = secrets.token_hex(16)
+            if checkpoint_id is None:
+                checkpoint_id = secrets.token_hex(16)
+            elif not isinstance(checkpoint_id, str) or _ID.fullmatch(checkpoint_id) is None:
+                os.close(root_fd)
+                raise AppError(400, "invalid_checkpoint_id", "The internal checkpoint identifier is invalid.")
             ref_name = f"refs/ai-platform/checkpoints/{project_id}/{checkpoint_id}"
             created_at = _utc_now()
             ref_created = False
@@ -843,7 +847,7 @@ class CheckpointService:
                     "byte_count": byte_count,
                     "manifest_sha256": manifest_sha256,
                     "manifest": manifest,
-                    "restore_allowed": False,
+                    "restore_allowed": status == "complete",
                 }
             except BaseException:
                 if ref_created:
@@ -871,12 +875,23 @@ class CheckpointService:
                    FROM checkpoints WHERE project_id = ? ORDER BY created_at DESC, id DESC""",
                 (project_id,),
             ).fetchall()
-        return [dict(row) | {"restore_allowed": False} for row in rows]
+        return [dict(row) | {"restore_allowed": row["status"] == "complete"} for row in rows]
 
     def get(self, project_id: str, checkpoint_id: str) -> dict[str, Any]:
         if _ID.fullmatch(checkpoint_id) is None:
             raise AppError(404, "checkpoint_not_found", "The requested checkpoint was not found.")
         project = self.projects.require(project_id)
+        root = Path(project.path)
+        try:
+            if root.resolve(strict=True).as_posix() != project.path:
+                raise AppError(409, "checkpoint_project_changed", "The registered project path is no longer canonical.")
+        except OSError as exc:
+            raise AppError(409, "checkpoint_project_changed", "The registered project root is unavailable.") from exc
+        root_fd, _root_signature = self._open_root(root)
+        os.close(root_fd)
+        classification = git_service.classify_repo(self.runner, root)
+        if not classification.get("available"):
+            raise AppError(409, "checkpoint_repository_unsupported", "The checkpoint repository is no longer supported.", {"reason": classification.get("reason")})
         with self.database.connect() as connection:
             row = connection.execute(
                 """SELECT id, project_id, ref_name, status, created_at, base_commit_sha,
@@ -923,7 +938,6 @@ class CheckpointService:
         if any(manifest.get(key) != value for key, value in expected_manifest.items()):
             raise AppError(409, "checkpoint_metadata_invalid", "Checkpoint metadata does not match its manifest.")
 
-        root = Path(project.path)
         ref_result = self.runner.run(root, ["rev-parse", "--verify", "--quiet", expected_ref])
         if (
             ref_result.returncode != 0
@@ -984,5 +998,5 @@ class CheckpointService:
         return dict(row) | {
             "manifest": manifest,
             "manifest_json": None,
-            "restore_allowed": False,
+            "restore_allowed": row["status"] == "complete",
         }
