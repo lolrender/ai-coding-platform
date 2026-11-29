@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import math
 import os
+import select
 import secrets
 import signal
 import socket
@@ -9,6 +11,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,9 +35,11 @@ class RuntimeSnapshot:
 
 @dataclass(slots=True)
 class OpenCodeRuntime:
-    """Supervise one OpenCode server process without enabling agent execution.
+    """Supervise one OpenCode server through an independent crash guardian.
 
-    This is process lifecycle plumbing, not an OS sandbox. The supplied
+    The guardian detects control-channel EOF and terminates the server process
+    group after an application crash. This is process lifecycle plumbing, not
+    an OS sandbox. The supplied
     workspace is the child working directory; this class does not restrict
     filesystem access, network access, child-process behavior, or resources.
     """
@@ -45,6 +50,7 @@ class OpenCodeRuntime:
     _temporary: tempfile.TemporaryDirectory[str] | None = field(default=None, init=False, repr=False)
     _password: str | None = field(default=None, init=False, repr=False)
     _port: int | None = field(default=None, init=False, repr=False)
+    _child_pid: int | None = field(default=None, init=False, repr=False)
     _stdout: bytearray = field(default_factory=bytearray, init=False, repr=False)
     _stderr: bytearray = field(default_factory=bytearray, init=False, repr=False)
     _threads: list[threading.Thread] = field(default_factory=list, init=False, repr=False)
@@ -148,38 +154,78 @@ class OpenCodeRuntime:
                 "--port",
                 str(port),
             ]
+            guardian_path = Path(__file__).with_name("_opencode_guardian.py")
+            status_read, status_write = os.pipe()
             try:
-                process = subprocess.Popen(
-                    command,
+                guardian = subprocess.Popen(
+                    [sys.executable, str(guardian_path), str(status_write)],
                     cwd=working_directory,
-                    env=environment,
-                    stdin=subprocess.DEVNULL,
+                    env={"PATH": os.defpath, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"},
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     close_fds=True,
+                    pass_fds=(status_write,),
                     start_new_session=True,
                     bufsize=0,
                 )
-            except (OSError, ValueError) as exc:
+                os.close(status_write)
+                status_write = -1
+                assert guardian.stdin is not None
+                guardian.stdin.write(
+                    json.dumps(
+                        {
+                            "command": command,
+                            "cwd": str(working_directory),
+                            "environment": environment,
+                            "termination_grace_seconds": self.termination_grace_seconds,
+                        },
+                        separators=(",", ":"),
+                    ).encode("utf-8") + b"\\n"
+                )
+                guardian.stdin.flush()
+                ready, _, _ = select.select([status_read], [], [], 5.0)
+                if not ready:
+                    raise OpenCodeRuntimeError("OpenCode guardian did not complete its startup handshake.")
+                response = json.loads(os.read(status_read, 4096).decode("utf-8"))
+                if not isinstance(response, dict) or not isinstance(response.get("pid"), int):
+                    raise OpenCodeRuntimeError("OpenCode guardian could not start the server process.")
+                child_pid = response["pid"]
+            except (OSError, ValueError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+                try:
+                    if "guardian" in locals() and guardian.stdin is not None:
+                        guardian.stdin.close()
+                        guardian.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    if "guardian" in locals() and guardian.poll() is None:
+                        guardian.kill()
+                        guardian.wait()
                 temporary.cleanup()
-                raise OpenCodeRuntimeError("OpenCode server process could not be started.") from exc
+                if isinstance(exc, OpenCodeRuntimeError):
+                    raise
+                raise OpenCodeRuntimeError("OpenCode guardian could not be started.") from exc
+            finally:
+                os.close(status_read)
+                if status_write >= 0:
+                    os.close(status_write)
 
             self._temporary = temporary
-            self._process = process
+            self._process = guardian
+            self._child_pid = child_pid
             self._password = password
             self._port = port
-            assert process.stdout is not None
-            assert process.stderr is not None
+            assert guardian.stdout is not None
+            assert guardian.stderr is not None
             self._threads = [
                 threading.Thread(
                     target=self._drain,
-                    args=(process.stdout, self._stdout),
+                    args=(guardian.stdout, self._stdout),
                     name="opencode-stdout",
                     daemon=True,
                 ),
                 threading.Thread(
                     target=self._drain,
-                    args=(process.stderr, self._stderr),
+                    args=(guardian.stderr, self._stderr),
                     name="opencode-stderr",
                     daemon=True,
                 ),
@@ -213,7 +259,7 @@ class OpenCodeRuntime:
                 stdout = stdout.replace(self._password, "[REDACTED]")
                 stderr = stderr.replace(self._password, "[REDACTED]")
             return RuntimeSnapshot(
-                pid=process.pid,
+                pid=self._child_pid or process.pid,
                 port=self._port,
                 running=process.poll() is None,
                 returncode=process.poll(),
@@ -308,32 +354,30 @@ class OpenCodeRuntime:
         if process is None:
             raise OpenCodeRuntimeError("OpenCode runtime has not been started.")
 
-        # The session leader can exit on SIGTERM while a descendant ignores it.
-        # Waiting only for the leader would leave that descendant running.
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            pass
-
-        # Reap any remaining members of the dedicated process group even when
-        # the original leader has already exited. This is best-effort cleanup;
-        # it is not a substitute for an OS supervisor surviving app crashes.
-        try:
-            os.killpg(process.pid, 0)
-        except ProcessLookupError:
-            pass
-        else:
+        # The guardian owns the OpenCode process group. Closing its control
+        # channel after a stop request also makes cleanup happen if this app
+        # disappears before the request is fully handled.
+        if process.stdin is not None and not process.stdin.closed:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
+                process.stdin.write(b'{"command":"stop"}\\n')
+                process.stdin.flush()
+            except (BrokenPipeError, OSError, ValueError):
                 pass
-
-        if process.poll() is None:
-            process.wait(timeout=grace)
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+        try:
+            process.wait(timeout=grace + 5.0)
+        except subprocess.TimeoutExpired:
+            child_pid = self._child_pid
+            if child_pid is not None:
+                try:
+                    os.killpg(child_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            process.kill()
+            process.wait(timeout=grace + 1.0)
         for thread in self._threads:
             thread.join(timeout=1)
         return self.snapshot()
