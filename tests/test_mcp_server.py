@@ -88,7 +88,7 @@ class MCPHTTPServerTests(unittest.TestCase):
         self.assertTrue(session_id)
         status, _response, _headers = self._request(
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
-            headers={"Mcp-Session-Id": session_id},
+            headers={"Mcp-Session-Id": session_id, "MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
         )
         self.assertEqual(status, 202)
         return session_id

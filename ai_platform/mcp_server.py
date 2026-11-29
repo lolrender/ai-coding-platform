@@ -8,6 +8,7 @@ import socket
 import socketserver
 import stat
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,6 +20,7 @@ MCP_PROTOCOL_VERSION = "2025-11-25"
 MCP_ENDPOINT = "/mcp"
 _MAX_BODY_BYTES = 64 * 1024
 _MAX_SESSIONS = 8
+_SESSION_TTL_SECONDS = 3600.0
 
 
 class _MCPUnixServer(socketserver.ThreadingUnixStreamServer):
@@ -29,7 +31,7 @@ class _MCPUnixServer(socketserver.ThreadingUnixStreamServer):
     def __init__(self, socket_path: str, token: str, files: ProjectFiles) -> None:
         self.token = token
         self.files = files
-        self._sessions: set[str] = set()
+        self._sessions: dict[str, float] = {}
         self._sessions_lock = threading.Lock()
         super().__init__(socket_path, _MCPRequestHandler)
 
@@ -97,7 +99,14 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
         session_id = self.headers.get("Mcp-Session-Id")
         if not session_id:
             return None, 400
+        now = time.monotonic()
         with self.server._sessions_lock:
+            expired = [
+                key for key, deadline in self.server._sessions.items()
+                if deadline <= now
+            ]
+            for key in expired:
+                self.server._sessions.pop(key, None)
             valid = session_id in self.server._sessions
         return (session_id, None) if valid else (None, 404)
 
@@ -121,7 +130,11 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
             raw = self.rfile.read(length)
             if len(raw) != length:
                 raise ValueError("incomplete body")
-            return json.loads(raw.decode("utf-8"))
+            payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict):
+                self._send_error(400, -32600, "The MCP request must be a JSON-RPC object.")
+                return None
+            return payload
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
             self._send_error(400, -32700, "The MCP request body is not valid UTF-8 JSON.")
             return None
@@ -222,10 +235,17 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
             if params.get("protocolVersion") != MCP_PROTOCOL_VERSION:
                 return 400, {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": "Unsupported MCP protocol version.", "data": {"supported": [MCP_PROTOCOL_VERSION]}}}, None
             with self.server._sessions_lock:
+                now = time.monotonic()
+                expired = [
+                    key for key, deadline in self.server._sessions.items()
+                    if deadline <= now
+                ]
+                for key in expired:
+                    self.server._sessions.pop(key, None)
                 if len(self.server._sessions) >= _MAX_SESSIONS:
                     return 503, {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32002, "message": "The MCP server is at session capacity."}}, None
                 session_id = secrets.token_urlsafe(24)
-                self.server._sessions.add(session_id)
+                self.server._sessions[session_id] = now + _SESSION_TTL_SECONDS
             return 200, {
                 "jsonrpc": "2.0",
                 "id": request_id,
@@ -324,7 +344,7 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
             self._send_error(status, -32000, message)
             return
         with self.server._sessions_lock:
-            self.server._sessions.discard(session_id)
+            self.server._sessions.pop(session_id, None)
         self.send_response(204)
         self.send_header("Content-Length", "0")
         self.end_headers()
