@@ -1609,11 +1609,13 @@ def _git_input_signature(fd: int, max_bytes: int) -> tuple[int, ...]:
         info = os.fstat(fd)
         flags = fcntl.fcntl(fd, fcntl.F_GETFL)
         offset = os.lseek(fd, 0, os.SEEK_CUR)
+        os.pread(fd, 0, 0)
     except OSError as exc:
         raise AppError(400, "invalid_git_input", "The Git input descriptor is not readable.") from exc
     access_mode = flags & os.O_ACCMODE
     if (
         not stat.S_ISREG(info.st_mode)
+        or (hasattr(os, "O_PATH") and flags & os.O_PATH)
         or access_mode not in (os.O_RDONLY, os.O_RDWR)
         or info.st_uid != os.geteuid()
         or info.st_nlink > 1

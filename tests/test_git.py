@@ -326,6 +326,24 @@ class TestGitRunnerStdin(BaseGitTest):
                 readback = runner.run(repo.project, ["cat-file", "blob", object_id])
                 self.assertEqual(readback.stdout, payload)
 
+    def test_stdin_rejects_path_only_descriptors(self):
+        path_flag = getattr(os, "O_PATH", None)
+        if path_flag is None:
+            self.skipTest("O_PATH is Linux-specific")
+        file_path = Path(self.temp_dir) / "path-only-input"
+        file_path.write_bytes(b"payload")
+        fd = os.open(file_path, path_flag)
+        try:
+            with self.assertRaises(AppError) as ctx:
+                git_service.GitRunner(self.cfg).run(
+                    Path(self.temp_dir),
+                    ["hash-object", "--stdin"],
+                    stdin_fd=fd,
+                )
+            self.assertEqual(ctx.exception.code, "invalid_git_input")
+        finally:
+            os.close(fd)
+
     def test_stdin_rejects_pipe_descriptors(self):
         runner = git_service.GitRunner(self.cfg)
         read_fd, write_fd = os.pipe()
