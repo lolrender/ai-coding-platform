@@ -26,6 +26,8 @@ const el = {
   checkpointCount: document.querySelector("#checkpoint-count"),
   checkpointList: document.querySelector("#checkpoint-list"),
   checkpointEmpty: document.querySelector("#checkpoint-empty"),
+  restoreRecoverySection: document.querySelector("#restore-recovery-section"),
+  restoreRecoveryList: document.querySelector("#restore-recovery-list"),
   createCheckpoint: document.querySelector("#create-checkpoint-button"),
   restorePanel: document.querySelector("#restore-panel"),
   restoreTitle: document.querySelector("#restore-title"),
@@ -86,6 +88,7 @@ const state = {
   pollToken: 0,
   lastNotifiedStatSha: null,
   checkpoints: [],
+  restoreOperations: [],
   selectedCheckpoint: null,
   restoreDiscovery: null,
   restoreFinal: null,
@@ -850,8 +853,66 @@ async function loadCheckpoints() {
     if (!state.selectedProject || state.selectedProject.id !== project.id) return;
     state.checkpoints = data.checkpoints || [];
     renderCheckpoints();
+    await loadRestoreOperations(project.id);
   } catch (error) {
     showError(error);
+  }
+}
+
+async function loadRestoreOperations(projectId) {
+  try {
+    const data = await api("GET", `/api/projects/${projectId}/restore-operations`);
+    if (!state.selectedProject || state.selectedProject.id !== projectId) return;
+    state.restoreOperations = data.operations || [];
+    renderRestoreOperations();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function renderRestoreOperations() {
+  if (!el.restoreRecoverySection || !el.restoreRecoveryList) return;
+  el.restoreRecoveryList.replaceChildren();
+  const rows = state.restoreOperations || [];
+  el.restoreRecoverySection.hidden = rows.length === 0;
+  for (const operation of rows) {
+    const result = operation.result || {};
+    const item = document.createElement("li");
+    const detail = document.createElement("p");
+    detail.className = "checkpoint-meta";
+    const stateLabel = result.status === "interrupted" ? "Interrupted restore" : "Restore needs attention";
+    detail.textContent = `${stateLabel} · ${result.phase || operation.state}`;
+    item.append(detail);
+    if (result.next_path) {
+      const uncertain = document.createElement("p");
+      uncertain.className = "restore-path-meta";
+      uncertain.textContent = `The operation may have stopped while changing: ${result.next_path}`;
+      item.append(uncertain);
+    }
+    const recoveryId = result.pre_restore_checkpoint_id;
+    if (recoveryId && operation.recovery_checkpoint_available) {
+      const checkpoint = state.checkpoints.find(row => row.id === recoveryId);
+      const note = document.createElement("p");
+      note.className = "restore-path-meta";
+      note.textContent = `Pre-restore checkpoint: ${recoveryId}`;
+      item.append(note);
+      if (checkpoint) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "checkpoint-button";
+        button.textContent = "Review recovery checkpoint";
+        button.addEventListener("click", () => void openCheckpointRestore(checkpoint));
+        item.append(button);
+      }
+    } else {
+      const note = document.createElement("p");
+      note.className = "restore-path-meta";
+      note.textContent = recoveryId
+        ? `Recovery checkpoint ${recoveryId} is not complete or could not be verified. Do not assume the affected files are recoverable.`
+        : "No complete pre-restore checkpoint was recorded. Inspect the project files before continuing.";
+      item.append(note);
+    }
+    el.restoreRecoveryList.append(item);
   }
 }
 
