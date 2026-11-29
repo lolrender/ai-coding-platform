@@ -21,6 +21,7 @@ from .db import Database
 from .events import EventHub
 from .projects import ProjectStore
 from .security import AppError
+from .workspaces import _open_absolute_directory
 
 _ID = re.compile(r"^[0-9a-f]{32}$")
 _SHA1 = re.compile(r"^[0-9a-f]{40}$")
@@ -170,22 +171,30 @@ class CheckpointService:
         }
 
     def _open_root(self, root: Path) -> tuple[int, tuple[int, ...]]:
+        fd = -1
         try:
-            before = os.lstat(root)
-            if stat.S_ISLNK(before.st_mode) or not stat.S_ISDIR(before.st_mode):
-                raise AppError(403, "checkpoint_project_root_invalid", "The registered project root is not a real directory.")
-            if before.st_uid != os.geteuid() or before.st_mode & 0o022:
-                raise AppError(403, "checkpoint_project_root_unsafe", "The registered project root has unsafe ownership or permissions.")
-            fd = os.open(root, _DIR_FLAGS)
+            # Walk from "/" with O_NOFOLLOW on every component. O_NOFOLLOW on
+            # os.open(root, ...) alone protects only the final component.
+            fd = _open_absolute_directory(root, preserve_atime=True)
             opened = os.fstat(fd)
-        except AppError:
-            raise
+            current_path = os.lstat(root)
         except OSError as exc:
+            if fd >= 0:
+                os.close(fd)
             raise AppError(403, "checkpoint_project_root_unavailable", "The registered project root cannot be opened safely.") from exc
+
         signature = _stat_signature(opened)
-        if signature != _stat_signature(before):
+        if (
+            stat.S_ISLNK(current_path.st_mode)
+            or not stat.S_ISDIR(opened.st_mode)
+            or not stat.S_ISDIR(current_path.st_mode)
+            or signature != _stat_signature(current_path)
+        ):
             os.close(fd)
             raise AppError(409, "checkpoint_project_changed", "The registered project root changed while opening it.")
+        if opened.st_uid != os.geteuid() or opened.st_mode & 0o022:
+            os.close(fd)
+            raise AppError(403, "checkpoint_project_root_unsafe", "The registered project root has unsafe ownership or permissions.")
         return fd, signature
 
     def _open_directory(
@@ -479,13 +488,17 @@ class CheckpointService:
             for depth in range(1, len(parts)):
                 nodes.setdefault(parts[:depth], [])
 
+        children_by_parent: dict[tuple[bytes, ...], list[tuple[bytes, tuple[bytes, ...]]]] = defaultdict(list)
+        for child in nodes:
+            if child:
+                children_by_parent[child[:-1]].append((child[-1], child))
+
         tree_oids: dict[tuple[bytes, ...], str] = {}
         for directory in sorted(nodes, key=lambda value: len(value), reverse=True):
             entries = list(nodes[directory])
-            for child, oid in tree_oids.items():
-                if len(child) == len(directory) + 1 and child[:-1] == directory:
-                    entries.append((child[-1], "tree", oid, b"040000"))
-            entries.sort(key=lambda value: value[0] + (b"/" if value[1] == "tree" else b"\0"))
+            for child_name, child_path in children_by_parent[directory]:
+                entries.append((child_name, "tree", tree_oids[child_path], b"040000"))
+            entries.sort(key=lambda value: value[0] + (b"/" if value[1] == "tree" else b"\\0"))
             with tempfile.TemporaryFile(mode="w+b") as source:
                 for name, kind, oid, mode in entries:
                     source.write(mode + b" " + kind.encode("ascii") + b" " + oid.encode("ascii") + b"\t" + name + b"\0")
