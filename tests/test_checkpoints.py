@@ -146,7 +146,7 @@ class CheckpointApiTests(unittest.TestCase):
     def test_creation_batches_blob_and_tree_object_commands(self) -> None:
         nested = self.root / "nested" / "deep"
         nested.mkdir(parents=True)
-        (nested / "file.txt").write_bytes(b"nested\\x00content")
+        (nested / "file.txt").write_bytes(b"nested\x00content")
         service = self.harness.server.checkpoints
         real_run = service.runner.run
         calls: list[list[str]] = []
