@@ -516,7 +516,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         def fail_after_restore(root, object_format):
             nonlocal calls
             calls += 1
-            if calls == 4:
+            if calls == 3:
                 raise OSError("simulated repository verification failure")
             return real_state(root, object_format)
 
