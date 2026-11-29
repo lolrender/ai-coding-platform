@@ -579,7 +579,7 @@ Major components:
 - **Diff viewer:** unified or side-by-side diff, file navigation, checkpoint comparison.
 - **Task timeline:** user messages, agent text, tool calls, commands, file changes, errors, usage.
 - **Approval cards:** command preview, cwd, risk label, diff summary, once/turn/session choices.
-- **Terminal:** vendored xterm.js tabs, resizing, clear, kill, reconnect; loaded independently from the editor.
+- **Terminal:** optional panel with xterm.js tabs, resizing, clear, kill, and reconnect; loaded only when opened and kept secondary to the editor and AI workspace.
 - **Status bar:** engine, model, auth state, run status, checkpoint, usage, fallback.
 - **Settings:** engine order, fallback policy, theme, approval defaults, version pins.
 
