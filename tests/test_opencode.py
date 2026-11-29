@@ -177,6 +177,7 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
         self.assertEqual(len(self.client.messages("ses_fixture", limit=2)), 1)
         self.assertEqual(self.client.diff("ses_fixture")[0]["file"], "main.py")
         self.assertTrue(self.client.abort("ses_fixture"))
+        self.assertEqual(OpenCodeFixtureHandler.requests[-1], ("POST", "/session/ses_fixture/abort", None))
         self.assertTrue(self.client.reply_permission("ses_fixture", "perm_fixture", "once"))
         last = OpenCodeFixtureHandler.requests[-1]
         self.assertEqual(
