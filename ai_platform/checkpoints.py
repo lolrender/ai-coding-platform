@@ -730,7 +730,7 @@ class CheckpointService:
     def get(self, project_id: str, checkpoint_id: str) -> dict[str, Any]:
         if _ID.fullmatch(checkpoint_id) is None:
             raise AppError(404, "checkpoint_not_found", "The requested checkpoint was not found.")
-        self.projects.require(project_id)
+        project = self.projects.require(project_id)
         with self.database.connect() as connection:
             row = connection.execute(
                 """SELECT id, project_id, ref_name, status, created_at, base_commit_sha,
@@ -741,21 +741,85 @@ class CheckpointService:
             ).fetchone()
         if row is None:
             raise AppError(404, "checkpoint_not_found", "The requested checkpoint was not found.")
+
         expected_ref = f"refs/ai-platform/checkpoints/{project_id}/{checkpoint_id}"
-        if row["ref_name"] != expected_ref:
+        if (
+            row["id"] != checkpoint_id
+            or row["project_id"] != project_id
+            or row["ref_name"] != expected_ref
+            or row["status"] not in ("complete", "incomplete")
+            or row["object_format"] not in ("sha1", "sha256")
+        ):
             raise AppError(409, "checkpoint_metadata_invalid", "Checkpoint metadata failed its integrity check.")
+
         manifest_bytes = row["manifest_json"].encode("utf-8")
         if hashlib.sha256(manifest_bytes).hexdigest() != row["manifest_sha256"]:
             raise AppError(409, "checkpoint_manifest_corrupt", "The checkpoint manifest failed its integrity check.")
-        root = Path(self.projects.require(project_id).path)
+        try:
+            manifest = json.loads(row["manifest_json"])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise AppError(409, "checkpoint_manifest_corrupt", "The checkpoint manifest is not valid JSON.") from exc
+        if not isinstance(manifest, dict):
+            raise AppError(409, "checkpoint_manifest_corrupt", "The checkpoint manifest is not a JSON object.")
+
+        expected_manifest = {
+            "checkpoint_id": checkpoint_id,
+            "project_id": project_id,
+            "status": row["status"],
+            "object_format": row["object_format"],
+            "base_commit_sha": row["base_commit_sha"],
+            "base_tree_sha": row["base_tree_sha"],
+            "target_tree_sha": row["target_tree_sha"],
+            "checkpoint_commit_sha": row["checkpoint_commit_sha"],
+            "file_count": row["file_count"],
+            "byte_count": row["byte_count"],
+        }
+        if any(manifest.get(key) != value for key, value in expected_manifest.items()):
+            raise AppError(409, "checkpoint_metadata_invalid", "Checkpoint metadata does not match its manifest.")
+
+        root = Path(project.path)
         ref_result = self.runner.run(root, ["rev-parse", "--verify", "--quiet", expected_ref])
-        if ref_result.returncode != 0 or _valid_oid(ref_result.stdout, row["object_format"]) != row["checkpoint_commit_sha"]:
+        if (
+            ref_result.returncode != 0
+            or ref_result.truncated
+            or _valid_oid(ref_result.stdout, row["object_format"]) != row["checkpoint_commit_sha"]
+        ):
             raise AppError(409, "checkpoint_ref_mismatch", "The checkpoint Git reference no longer matches its stored metadata.")
-        object_type = self.runner.run(root, ["cat-file", "-t", row["checkpoint_commit_sha"]])
-        if object_type.returncode != 0 or object_type.stdout.strip() != b"commit":
-            raise AppError(409, "checkpoint_object_invalid", "The checkpoint reference does not point to a commit object.")
+
+        commit_result = self.runner.run(
+            root,
+            ["cat-file", "-p", row["checkpoint_commit_sha"]],
+            max_bytes=64 * 1024,
+        )
+        if commit_result.returncode != 0 or commit_result.truncated:
+            raise AppError(409, "checkpoint_object_invalid", "The checkpoint commit object cannot be read safely.")
+        headers, separator, _message = commit_result.stdout.partition(b"\\n\\n")
+        if not separator:
+            raise AppError(409, "checkpoint_object_invalid", "The checkpoint commit object has an invalid header.")
+        tree_values: list[bytes] = []
+        parent_values: list[bytes] = []
+        for line in headers.splitlines():
+            if line.startswith(b"tree "):
+                tree_values.append(line[5:])
+            elif line.startswith(b"parent "):
+                parent_values.append(line[7:])
+        expected_parents = (
+            [row["base_commit_sha"].encode("ascii")]
+            if row["base_commit_sha"] is not None
+            else []
+        )
+        if (
+            len(tree_values) != 1
+            or tree_values[0] != row["target_tree_sha"].encode("ascii")
+            or parent_values != expected_parents
+        ):
+            raise AppError(409, "checkpoint_object_invalid", "The checkpoint commit does not match its stored tree and base.")
+        _valid_oid(tree_values[0], row["object_format"])
+        for parent in parent_values:
+            _valid_oid(parent, row["object_format"])
+
         return dict(row) | {
-            "manifest": json.loads(row["manifest_json"]),
+            "manifest": manifest,
             "manifest_json": None,
             "restore_allowed": False,
         }
