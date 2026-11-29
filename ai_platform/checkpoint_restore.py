@@ -227,6 +227,73 @@ class CheckpointRestoreService:
                 os.close(fd)
             raise
 
+    def _open_parent_for_write(
+        self,
+        root_fd: int,
+        parts: tuple[str, ...],
+        expected_parents: list[dict[str, int]],
+    ) -> tuple[int, list[tuple[int, str, int, int]]]:
+        """Open a path's parent, creating only parents proven absent at preview time."""
+        fd = os.dup(root_fd)
+        created: list[tuple[int, str, int, int]] = []
+        try:
+            for index, part in enumerate(parts[:-1]):
+                try:
+                    info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    if index < len(expected_parents):
+                        raise AppError(409, "restore_preview_stale", "A previously existing parent directory disappeared after preview.")
+                    parent_copy = os.dup(fd)
+                    try:
+                        os.mkdir(part, 0o700, dir_fd=fd)
+                        os.fsync(fd)
+                        info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                    except BaseException:
+                        os.close(parent_copy)
+                        raise
+                    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                        os.close(parent_copy)
+                        raise AppError(409, "restore_path_unsafe", "A newly created parent directory is not safe.")
+                    created.append((parent_copy, part, info.st_dev, info.st_ino))
+                else:
+                    if index >= len(expected_parents):
+                        raise AppError(409, "restore_preview_stale", "A parent directory appeared after preview.")
+                    expected = expected_parents[index]
+                    if (
+                        not stat.S_ISDIR(info.st_mode)
+                        or info.st_uid != os.geteuid()
+                        or info.st_mode & (0o022 | stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
+                        or info.st_dev != expected.get("dev")
+                        or info.st_ino != expected.get("ino")
+                        or info.st_mode != expected.get("mode")
+                    ):
+                        raise AppError(409, "restore_preview_stale", "A parent directory changed after preview.")
+                next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                opened = os.fstat(next_fd)
+                if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                    os.close(next_fd)
+                    raise AppError(409, "restore_path_unsafe", "A parent directory changed during restore.")
+                os.close(fd)
+                fd = next_fd
+            return fd, created
+        except BaseException:
+            os.close(fd)
+            self._cleanup_created_parents(created)
+            raise
+
+    @staticmethod
+    def _cleanup_created_parents(created: list[tuple[int, str, int, int]]) -> None:
+        for parent_fd, name, device, inode in reversed(created):
+            try:
+                info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) == (device, inode):
+                    os.rmdir(name, dir_fd=parent_fd)
+                    os.fsync(parent_fd)
+            except OSError:
+                pass
+            finally:
+                os.close(parent_fd)
+
     def _capture_path(
         self,
         root_fd: int,
@@ -240,6 +307,8 @@ class CheckpointRestoreService:
             raise AppError(400, "restore_invalid_path", "A restore path is invalid.")
         parent_fd, parents, problem = self._open_parent(root_fd, parts)
         if parent_fd is None:
+            if problem == "missing_parent":
+                return ({"kind": "absent", "parents": parents}, None)
             return ({"kind": "unsupported", "reason": problem, "parents": parents}, None)
         try:
             name = parts[-1]
@@ -608,14 +677,40 @@ class CheckpointRestoreService:
         if current != expected:
             raise AppError(409, "restore_path_stale", "An affected path changed immediately before restore.", {"path": path})
         parts = relative_parts(path, self.config.max_path_length)
-        parent_fd, parents, problem = self._open_parent(root_fd, parts)
-        if parent_fd is None:
-            raise AppError(409, "restore_path_unsafe", "A restore parent directory is no longer safe.", {"path": path, "reason": problem})
+        if target is None and current.get("kind") == "absent":
+            return {"path": path, "status": "already_target", "action": "delete"}
+
+        data: bytes | None = None
+        digest: str | None = None
+        if target is not None:
+            if target["mode"] not in ("100644", "100755"):
+                raise AppError(409, "restore_target_unsupported", "The checkpoint contains an unsupported target mode.", {"path": path})
+            data = self._blob(root, target["oid"])
+            if len(data) > self.config.restore_max_file_bytes:
+                raise AppError(413, "restore_file_too_large", "The checkpoint file exceeds the per-file restore limit.", {"path": path})
+            digest = hashlib.sha256(data).hexdigest()
+
+        created_parents: list[tuple[int, str, int, int]] = []
+        parent_fd = -1
+        succeeded = False
+        temp_name: str | None = None
         try:
+            if target is None:
+                parent_fd, parents, problem = self._open_parent(root_fd, parts)
+                if parent_fd is None:
+                    raise AppError(409, "restore_path_unsafe", "A restore parent directory is no longer safe.", {"path": path, "reason": problem})
+            else:
+                parent_fd, created_parents = self._open_parent_for_write(
+                    root_fd, parts, expected.get("parents", [])
+                )
+                if created_parents:
+                    after_parent_creation, _ = self._capture_path(root_fd, path, object_format, include_data=False)
+                    if after_parent_creation.get("kind") != "absent":
+                        raise AppError(409, "restore_path_stale", "The target path appeared while its parent directories were being created.", {"path": path})
+                    expected = after_parent_creation
+
             name = parts[-1]
             if target is None:
-                if current.get("kind") == "absent":
-                    return {"path": path, "status": "already_target", "action": "delete"}
                 current_again, _ = self._capture_path(root_fd, path, object_format, include_data=False)
                 if current_again != expected:
                     raise AppError(409, "restore_path_stale", "An affected file changed immediately before deletion.", {"path": path})
@@ -623,13 +718,9 @@ class CheckpointRestoreService:
                 os.fsync(parent_fd)
                 if self._capture_path(root_fd, path, object_format)[0].get("kind") != "absent":
                     raise OSError("delete verification failed")
+                succeeded = True
                 return {"path": path, "status": "applied", "action": "delete"}
-            if target["mode"] not in ("100644", "100755"):
-                raise AppError(409, "restore_target_unsupported", "The checkpoint contains an unsupported target mode.", {"path": path})
-            data = self._blob(root, target["oid"])
-            if len(data) > self.config.restore_max_file_bytes:
-                raise AppError(413, "restore_file_too_large", "The checkpoint file exceeds the per-file restore limit.", {"path": path})
-            digest = hashlib.sha256(data).hexdigest()
+
             temp_name = ".ai-platform-restore-" + secrets.token_hex(12)
             temp_fd = os.open(
                 temp_name,
@@ -638,7 +729,7 @@ class CheckpointRestoreService:
                 dir_fd=parent_fd,
             )
             try:
-                view = memoryview(data)
+                view = memoryview(data or b"")
                 while view:
                     count = os.write(temp_fd, view)
                     if count <= 0:
@@ -648,27 +739,37 @@ class CheckpointRestoreService:
                 os.fsync(temp_fd)
             finally:
                 os.close(temp_fd)
-            try:
-                current_again, _ = self._capture_path(root_fd, path, object_format, include_data=False)
-                if current_again != expected:
-                    raise AppError(409, "restore_path_stale", "An affected path changed immediately before replacement.", {"path": path})
-                if current.get("kind") == "absent":
-                    os.link(temp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
-                    os.unlink(temp_name, dir_fd=parent_fd)
-                else:
-                    os.replace(temp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-                os.fsync(parent_fd)
-            finally:
-                try:
-                    os.unlink(temp_name, dir_fd=parent_fd)
-                except FileNotFoundError:
-                    pass
+
+            current_again, _ = self._capture_path(root_fd, path, object_format, include_data=False)
+            if current_again != expected:
+                raise AppError(409, "restore_path_stale", "An affected path changed immediately before replacement.", {"path": path})
+            if current.get("kind") == "absent":
+                os.link(temp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+                os.unlink(temp_name, dir_fd=parent_fd)
+            else:
+                os.replace(temp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            os.fsync(parent_fd)
             verified, _ = self._capture_path(root_fd, path, object_format, include_data=False)
             if verified.get("kind") != "file" or verified.get("sha256") != digest or verified.get("mode") != target["mode"]:
                 raise OSError("restore write verification failed")
+            succeeded = True
             return {"path": path, "status": "applied", "action": "write", "sha256": digest, "mode": target["mode"]}
         finally:
-            os.close(parent_fd)
+            if parent_fd >= 0:
+                if temp_name is not None:
+                    try:
+                        os.unlink(temp_name, dir_fd=parent_fd)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        pass
+                os.close(parent_fd)
+            if created_parents:
+                if succeeded:
+                    for created_fd, _name, _device, _inode in created_parents:
+                        os.close(created_fd)
+                else:
+                    self._cleanup_created_parents(created_parents)
 
     def execute(
         self,
