@@ -65,3 +65,9 @@ Use `GIT_PAGER=cat` or `GIT_PAGER=cat git ...` on minimal systems where `less` i
 4. Add or update regression tests.
 5. Run focused checks, then the full suite if feasible.
 6. Report changed files, test results, limitations, and anything not verified. Stop at milestone boundaries for review.
+
+## OpenCode session adapter boundary
+- `ai_platform/opencode_adapter.py` implements the pinned v1.19.4 provider-neutral session adapter and normalized SSE event stream.
+- The adapter rechecks server version, default-deny agent permissions, the required platform MCP connection, and the explicit tool map before session operations.
+- Prompt submission is disabled by default. It requires an application-owned execution gate; do not enable that gate until the independently reviewed allowlisted egress and credential-broker milestone is accepted.
+- The supervised runtime still supplies no provider credentials and blocks outbound networking. Adapter readiness is not evidence that provider authentication is configured.
