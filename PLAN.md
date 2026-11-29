@@ -4,7 +4,7 @@
 **Repository:** `lolrender/ai-coding-platform` (private GitHub repository)  
 **Target:** Local-first, lightweight, dark-themed web platform for AI-assisted coding  
 **Primary hardware:** Arch Linux XFCE Chromebook, Intel Celeron N4020, approximately 4 GB RAM  
-**Latest merged application-code commit:** `751b626f453deb8174fd7b0a93cbb91405dd01b9`
+**Latest merged application-code commit:** `5a5cbd8f7941a132c813a75f7c625782fec7833c`
 
 ### Current delivery snapshot (2026-11-29)
 

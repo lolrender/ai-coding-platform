@@ -78,7 +78,7 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
         joined = "\n".join(command)
         self.assertIn(f"--ro-bind\n{external.resolve()}\n/opt/ai-platform/engine/opencode", joined)
         executable_index = command.index("--") + 1
-        self.assertEqual(command[executable_index], "/opt/ai-platform/opencode")
+        self.assertEqual(command[executable_index], "/opt/ai-platform/engine/opencode")
 
     def test_rejects_broad_host_directories_as_workspace(self) -> None:
         for broad_path in (Path("/"), Path("/home"), Path("/tmp"), Path.home()):
