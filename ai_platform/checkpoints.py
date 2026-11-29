@@ -363,15 +363,18 @@ class CheckpointService:
 
     def _read_and_hash_file(
         self,
-        root: Path,
         root_fd: int,
         item: dict[str, Any],
         directories: dict[tuple[bytes, ...], tuple[int, ...]],
-        object_format: str,
+        spool_directory: Path,
+        spool_index: int,
     ) -> dict[str, Any]:
         parts: tuple[bytes, ...] = item["parts"]
         parent_fd = self._open_directory(root_fd, parts[:-1], directories)
         file_fd = -1
+        spool_fd = -1
+        spool_path = spool_directory / f"blob-{spool_index:08d}"
+        spool_created = False
         try:
             try:
                 before_path = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
@@ -396,44 +399,85 @@ class CheckpointService:
                 if exc.errno not in _XATTR_UNSUPPORTED:
                     raise AppError(409, "checkpoint_file_unsupported", "A project file's extended attributes could not be inspected.") from exc
 
+            spool_fd = os.open(
+                spool_path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+                0o600,
+            )
+            spool_created = True
             digest = hashlib.sha256()
             total = 0
-            with tempfile.TemporaryFile(mode="w+b") as source:
-                while True:
-                    chunk = os.read(file_fd, _CHUNK)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > self.config.workspace_max_bytes:
-                        raise AppError(413, "checkpoint_byte_limit", "The project exceeds the checkpoint byte limit.")
-                    digest.update(chunk)
-                    source.write(chunk)
-                after_fd = os.fstat(file_fd)
-                if _stat_signature(after_fd) != expected or total != before_fd.st_size:
-                    raise AppError(409, "checkpoint_file_changed", "A project file changed while it was being read.")
-                source.flush()
-                source.seek(0)
-                oid = _valid_oid(
-                    self._run(
-                        root,
-                        ["hash-object", "-w", "--stdin", "--no-filters"],
-                        stdin_fd=source.fileno(),
-                    ),
-                    object_format,
-                )
+            while True:
+                chunk = os.read(file_fd, _CHUNK)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > self.config.workspace_max_bytes:
+                    raise AppError(413, "checkpoint_byte_limit", "The project exceeds the checkpoint byte limit.")
+                digest.update(chunk)
+                view = memoryview(chunk)
+                while view:
+                    written = os.write(spool_fd, view)
+                    if written <= 0:
+                        raise OSError("short write while storing checkpoint input")
+                    view = view[written:]
+
+            after_fd = os.fstat(file_fd)
+            if _stat_signature(after_fd) != expected or total != before_fd.st_size:
+                raise AppError(409, "checkpoint_file_changed", "A project file changed while it was being read.")
+            os.close(spool_fd)
+            spool_fd = -1
             mode = "100755" if before_fd.st_mode & 0o111 else "100644"
             return {
                 "path": item["text_path"],
                 "path_bytes": parts,
                 "mode": mode,
-                "blob_sha": oid,
+                "spool_path": str(spool_path),
                 "size": total,
                 "sha256": digest.hexdigest(),
             }
+        except BaseException:
+            if spool_fd >= 0:
+                os.close(spool_fd)
+            if spool_created:
+                try:
+                    spool_path.unlink()
+                except OSError:
+                    pass
+            raise
         finally:
             if file_fd >= 0:
                 os.close(file_fd)
             os.close(parent_fd)
+
+    def _hash_blob_objects(
+        self,
+        root: Path,
+        files: list[dict[str, Any]],
+        object_format: str,
+    ) -> None:
+        if not files:
+            return
+        with tempfile.TemporaryFile(mode="w+b") as paths_input:
+            for item in files:
+                path_bytes = os.fsencode(item["spool_path"])
+                if b"\\n" in path_bytes:
+                    raise AppError(409, "checkpoint_temporary_path_unsupported", "The private checkpoint storage path contains a newline.")
+                paths_input.write(path_bytes + b"\\n")
+            paths_input.flush()
+            paths_input.seek(0)
+            output = self._run(
+                root,
+                ["hash-object", "-w", "--no-filters", "--stdin-paths"],
+                stdin_fd=paths_input.fileno(),
+                max_bytes=self.config.max_git_output_bytes,
+            )
+        object_ids = output.splitlines()
+        if len(object_ids) != len(files):
+            raise AppError(503, "checkpoint_blob_batch_failed", "Git did not return one object identifier for every checkpoint file.")
+        for item, object_id in zip(files, object_ids):
+            item["blob_sha"] = _valid_oid(object_id, object_format)
+
 
     def _revalidate_tree(
         self,
@@ -494,25 +538,36 @@ class CheckpointService:
                 children_by_parent[child[:-1]].append((child[-1], child))
 
         tree_oids: dict[tuple[bytes, ...], str] = {}
-        for directory in sorted(nodes, key=lambda value: len(value), reverse=True):
-            entries = list(nodes[directory])
-            for child_name, child_path in children_by_parent[directory]:
-                entries.append((child_name, "tree", tree_oids[child_path], b"040000"))
-            entries.sort(key=lambda value: value[0] + (b"/" if value[1] == "tree" else b"\0"))
-            with tempfile.TemporaryFile(mode="w+b") as source:
-                for name, kind, oid, mode in entries:
-                    source.write(mode + b" " + kind.encode("ascii") + b" " + oid.encode("ascii") + b"\t" + name + b"\0")
-                source.flush()
-                source.seek(0)
-                result = self.runner.run(
+        depths = sorted({len(directory) for directory in nodes}, reverse=True)
+        for depth in depths:
+            directories = sorted(directory for directory in nodes if len(directory) == depth)
+            with tempfile.TemporaryFile(mode="w+b") as batch_input:
+                for directory in directories:
+                    entries = list(nodes[directory])
+                    for child_name, child_path in children_by_parent[directory]:
+                        entries.append((child_name, "tree", tree_oids[child_path], b"040000"))
+                    entries.sort(key=lambda value: value[0] + (b"/" if value[1] == "tree" else b"\\0"))
+                    for name, kind, oid, mode in entries:
+                        batch_input.write(
+                            mode + b" " + kind.encode("ascii") + b" " +
+                            oid.encode("ascii") + b"\\t" + name + b"\\0"
+                        )
+                    # An empty NUL record terminates one tree in mktree --batch mode.
+                    batch_input.write(b"\\0")
+                batch_input.flush()
+                batch_input.seek(0)
+                output = self._run(
                     root,
-                    ["mktree", "-z"],
-                    stdin_fd=source.fileno(),
-                    max_bytes=128,
+                    ["mktree", "-z", "--batch"],
+                    stdin_fd=batch_input.fileno(),
+                    max_bytes=self.config.max_git_output_bytes,
                 )
-            if result.returncode != 0 or result.truncated:
-                raise AppError(503, "checkpoint_tree_failed", "Git could not construct the checkpoint tree.")
-            tree_oids[directory] = _valid_oid(result.stdout, object_format)
+            object_ids = output.splitlines()
+            if len(object_ids) != len(directories):
+                raise AppError(503, "checkpoint_tree_batch_failed", "Git did not return one tree identifier for every checkpoint directory.")
+            for directory, object_id in zip(directories, object_ids):
+                tree_oids[directory] = _valid_oid(object_id, object_format)
+
         return tree_oids[()]
 
     def _persist(
