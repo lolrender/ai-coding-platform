@@ -1603,7 +1603,8 @@ GATE = GitSafetyGate()
 
 
 def _git_input_signature(fd: int, max_bytes: int) -> tuple[int, ...]:
-    if isinstance(fd, bool) or not isinstance(fd, int) or fd < 0:
+    # Standard streams are replaced by the supervisor's own control streams.
+    if isinstance(fd, bool) or not isinstance(fd, int) or fd < 3:
         raise AppError(400, "invalid_git_input", "The Git input descriptor is invalid.")
     try:
         info = os.fstat(fd)
