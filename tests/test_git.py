@@ -656,7 +656,7 @@ class TestGitStatusParser(BaseGitTest):
 
     def test_porcelain_v2_reports_undecodable_paths_as_unsupported(self):
         parsed = git_service._parse_status_porcelain_v2(
-            b"? invalid\\xffname\\x00? valid name.txt\\x00"
+            b"? invalid\xffname\x00? valid name.txt\x00"
         )
         self.assertEqual(parsed["unsupported_path_count"], 1)
         self.assertEqual(len(parsed["entries"]), 1)
@@ -722,7 +722,7 @@ class TestGitHttpIntegration(BaseGitTest):
                 status_payload = status.json()
                 self.assertTrue(status_payload["available"])
                 self.assertIsInstance(status_payload["entries"], list)
-                (repo.project / "untracked file.txt").write_text("new\\n")
+                (repo.project / "untracked file.txt").write_text("new\n")
                 status = harness.request("GET", f"/api/projects/{project_id}/git/status")
                 self.assertEqual(status.status, 200)
                 entries = {entry["path"]: entry for entry in status.json()["entries"]}
