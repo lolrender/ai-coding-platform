@@ -675,7 +675,7 @@ class CheckpointRestoreService:
             raise AppError(409, "restore_preview_corrupt", "The missing parent directory plan is invalid.")
         fd = os.dup(root_fd)
         chain: list[dict[str, int]] = []
-        created: list[tuple[int, str, str]] = []
+        created: list[tuple[int, str, int, int, str]] = []
         try:
             for index, part in enumerate(parts[:-1]):
                 try:
@@ -754,7 +754,7 @@ class CheckpointRestoreService:
         if target is None and current.get("kind") == "absent":
             return {"path": path, "status": "already_target", "action": "delete"}
         parts = relative_parts(path, self.config.max_path_length)
-        created_parent_fds: list[tuple[int, str, str]] = []
+        created_parent_fds: list[tuple[int, str, int, int, str]] = []
         if target is not None and current.get("kind") == "absent" and current.get("missing_parents"):
             parent_fd, parent_chain, created_parent_fds = self._create_missing_parent_directories(
                 root_fd, parts, expected, created_directories
@@ -843,7 +843,7 @@ class CheckpointRestoreService:
             os.close(parent_fd)
             self._cleanup_created_directories(created_parent_fds, remove=not installed)
             if not installed:
-                for _fd, _name, relative_directory in created_parent_fds:
+                for _fd, _name, _device, _inode, relative_directory in created_parent_fds:
                     created_directories.pop(relative_directory, None)
 
     def execute(
