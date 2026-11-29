@@ -394,8 +394,8 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         nested.mkdir(parents=True)
         target = nested / "restored.txt"
         sibling = nested / "sibling.txt"
-        target.write_bytes(b"nested checkpoint content\\n")
-        sibling.write_bytes(b"second nested file\\n")
+        target.write_bytes(b"nested checkpoint content\n")
+        sibling.write_bytes(b"second nested file\n")
         created = self.harness.request("POST", self.collection_url, body={})
         self.assertEqual(created.status, 201, created.text)
         checkpoint_id = created.json()["id"]
