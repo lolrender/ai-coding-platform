@@ -643,10 +643,6 @@ class CheckpointRestoreService:
                         (now,),
                     )
                     connection.execute(
-                        "UPDATE checkpoint_restore_previews SET state = 'failed' WHERE state = 'executing' AND expires_at <= ?",
-                        (now,),
-                    )
-                    connection.execute(
                         "DELETE FROM checkpoint_restore_previews WHERE state IN ('consumed', 'failed', 'expired') AND expires_at < ?",
                         (now - 86400,),
                     )
@@ -655,7 +651,7 @@ class CheckpointRestoreService:
                                COUNT(*) AS total_count,
                                COALESCE(SUM(CASE WHEN project_id = ? THEN 1 ELSE 0 END), 0) AS project_count
                            FROM checkpoint_restore_previews
-                           WHERE state IN ('pending', 'executing') AND expires_at > ?""",
+                           WHERE (state = 'pending' AND expires_at > ?) OR state = 'executing'""",
                         (project_id, now),
                     ).fetchone()
                     if pending["project_count"] >= self.config.restore_max_pending_previews_per_project:
@@ -696,6 +692,54 @@ class CheckpointRestoreService:
                 "UPDATE checkpoint_restore_previews SET state = ?, result_json = ? WHERE id = ?",
                 (state, _json(result) if result is not None else None, preview_id),
             )
+
+    def _record_progress(self, preview_id: str, result: dict[str, Any]) -> None:
+        with self.database.connect() as connection:
+            cursor = connection.execute(
+                "UPDATE checkpoint_restore_previews SET result_json = ? WHERE id = ? AND state = 'executing'",
+                (_json(result), preview_id),
+            )
+            if cursor.rowcount != 1:
+                raise AppError(500, "restore_journal_unavailable", "Restore progress could not be recorded durably.")
+
+    def list_recovery_operations(self, project_id: str) -> list[dict[str, Any]]:
+        self.projects.require(project_id)
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                """SELECT id, checkpoint_id, created_at, state, result_json
+                   FROM checkpoint_restore_previews
+                   WHERE project_id = ? AND state IN ('executing', 'failed')
+                     AND result_json IS NOT NULL
+                   ORDER BY created_at DESC, id DESC LIMIT 20""",
+                (project_id,),
+            ).fetchall()
+            results: list[dict[str, Any]] = []
+            for row in rows:
+                try:
+                    result = json.loads(row["result_json"])
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(result, dict):
+                    continue
+                recovery_id = result.get("pre_restore_checkpoint_id")
+                if not recovery_id and result.get("status") not in {"interrupted"}:
+                    continue
+                recovery_available = False
+                if isinstance(recovery_id, str):
+                    checkpoint = connection.execute(
+                        "SELECT status FROM checkpoints WHERE id = ? AND project_id = ?",
+                        (recovery_id, project_id),
+                    ).fetchone()
+                    recovery_available = checkpoint is not None and checkpoint["status"] == "complete"
+                results.append({
+                    "preview_id": row["id"],
+                    "checkpoint_id": row["checkpoint_id"],
+                    "created_at": row["created_at"],
+                    "state": row["state"],
+                    "result": result,
+                    "recovery_checkpoint_available": recovery_available,
+                })
+        return results
 
     @staticmethod
     def _state_matches_expected(
