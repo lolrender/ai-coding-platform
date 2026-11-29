@@ -182,9 +182,9 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual((self.root / "tracked.txt").read_bytes(), b"checkpoint version\n")
 
     def test_already_restored_worktree_does_not_need_conflict_approval(self) -> None:
-        (self.root / "tracked.txt").write_bytes(b"staged local edit\\n")
+        (self.root / "tracked.txt").write_bytes(b"staged local edit\n")
         self.git("add", "--", "tracked.txt")
-        (self.root / "tracked.txt").write_bytes(b"checkpoint version\\n")
+        (self.root / "tracked.txt").write_bytes(b"checkpoint version\n")
 
         preview = self.preview(["tracked.txt"])
 
