@@ -261,7 +261,7 @@ class CheckpointService:
         root_fd: int,
         root_signature: tuple[int, ...],
         gitlinks: list[bytes],
-    ) -> tuple[list[dict[str, Any]], dict[tuple[bytes, ...], tuple[int, ...]], list[dict[str, str]], list[str]]:
+    ) -> tuple[list[dict[str, Any]], dict[tuple[bytes, ...], tuple[int, ...]], list[dict[str, str]], list[str], str]:
         directories: dict[tuple[bytes, ...], tuple[int, ...]] = {(): root_signature}
         entries: list[dict[str, Any]] = []
         unsupported: list[dict[str, str]] = []
@@ -971,6 +971,15 @@ class CheckpointService:
         _valid_oid(tree_values[0], row["object_format"])
         for parent in parent_values:
             _valid_oid(parent, row["object_format"])
+
+        for tree_label, tree_oid in (
+            ("base", row["base_tree_sha"]),
+            ("target", row["target_tree_sha"]),
+        ):
+            _valid_oid(tree_oid.encode("ascii"), row["object_format"])
+            tree_type = self.runner.run(root, ["cat-file", "-t", tree_oid], max_bytes=32)
+            if tree_type.returncode != 0 or tree_type.truncated or tree_type.stdout.strip() != b"tree":
+                raise AppError(409, "checkpoint_object_invalid", f"The checkpoint {tree_label} tree object is unavailable or invalid.")
 
         return dict(row) | {
             "manifest": manifest,
