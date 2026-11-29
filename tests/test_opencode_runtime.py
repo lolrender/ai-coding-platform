@@ -106,10 +106,13 @@ class OpenCodeRuntimeTests(unittest.TestCase):
                 payload["args"],
                 ["serve", "--hostname", "127.0.0.1", "--port", str(started.port)],
             )
-            self.assertEqual(payload["home"], "/run/ai-platform/home")
-            self.assertEqual(payload["config"], "/run/ai-platform/config")
-            self.assertEqual(payload["data"], "/run/ai-platform/data")
-            self.assertEqual(payload["state"], "/run/ai-platform/state")
+            # The fake Bubblewrap launcher translates sandbox mount paths back
+            # to host paths so the test executable can access its temporary dirs.
+            runtime_root = Path(started.socket_path).parent
+            self.assertEqual(payload["home"], str(runtime_root / "home"))
+            self.assertEqual(payload["config"], str(runtime_root / "config"))
+            self.assertEqual(payload["data"], str(runtime_root / "data"))
+            self.assertEqual(payload["state"], str(runtime_root / "state"))
             self.assertIsNone(payload["password"])
             self.assertFalse(payload["api_key_present"])
             self.assertEqual(payload["nofile"], 256)

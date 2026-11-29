@@ -38,9 +38,10 @@ class _BridgeHandler(socketserver.BaseRequestHandler):
         client.settimeout(None)
         upstream.settimeout(None)
         peers = {client: upstream, upstream: client}
+        readers = {client, upstream}
         try:
-            while True:
-                readable, _, _ = select.select((client, upstream), (), (), 60.0)
+            while readers:
+                readable, _, _ = select.select(tuple(readers), (), (), 60.0)
                 if not readable:
                     return
                 for source in readable:
@@ -49,11 +50,12 @@ class _BridgeHandler(socketserver.BaseRequestHandler):
                     except OSError:
                         return
                     if not payload:
+                        readers.discard(source)
                         try:
                             peers[source].shutdown(socket.SHUT_WR)
                         except OSError:
                             pass
-                        return
+                        continue
                     try:
                         peers[source].sendall(payload)
                     except OSError:
