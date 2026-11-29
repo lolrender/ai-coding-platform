@@ -667,6 +667,13 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\n")
         self.assertTrue(payload["pre_restore_checkpoint_id"])
 
+    def test_restore_operations_status_requires_auth_but_not_csrf(self) -> None:
+        path = f"/api/projects/{self.project['id']}/restore-operations"
+        unauthenticated = self.harness.request("GET", path, cookie=False)
+        self.assertEqual(unauthenticated.status, 401)
+        authenticated = self.harness.request("GET", path, csrf=False, origin=None)
+        self.assertEqual(authenticated.status, 200, authenticated.text)
+
     def test_interrupted_restore_is_recovered_and_exposes_checkpoint(self) -> None:
         self.reset_worktree_to_base()
         preview = self.preview(["tracked.txt"])
