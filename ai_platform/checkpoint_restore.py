@@ -747,7 +747,10 @@ class CheckpointRestoreService:
                     for item in payload["paths"]:
                         path = item["path"]
                         target_entry = item.get("target")
-                        if item["status"] == "not_restorable":
+                        if item["status"] == "not_restorable" or any(
+                            row.get("path") == path and row.get("status") == "skipped_conflict"
+                            for row in outcomes
+                        ):
                             continue
                         actual, _ = self._capture_path(root_fd, path, payload["object_format"])
                         matches = (
