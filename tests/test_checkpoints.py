@@ -176,7 +176,7 @@ class CheckpointApiTests(unittest.TestCase):
         self.assertIn("--no-filters", blob_calls[0])
         self.assertEqual(len(tree_calls), 3)
         self.assertTrue(all("--batch" in args and "-z" in args for args in tree_calls))
-        self.assertEqual(len(ignore_calls), 1)
+        self.assertEqual(len(ignore_calls), 2)  # initial inventory plus pre-publication revalidation
         self.assertTrue(all(flag in ignore_calls[0] for flag in (
             "--others", "--ignored", "--exclude-standard", "-z"
         )))
