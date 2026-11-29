@@ -664,9 +664,9 @@ class TestGitStatusParser(BaseGitTest):
 
     def test_porcelain_v2_ignores_unknown_optional_headers(self):
         parsed = git_service._parse_status_porcelain_v2(
-            b"# branch.head main\\x00"
-            b"# stash 2\\x00"
-            b"? file.txt\\x00"
+            b"# branch.head main\x00"
+            b"# stash 2\x00"
+            b"? file.txt\x00"
         )
         self.assertEqual(parsed["unsupported_path_count"], 0)
         self.assertEqual([entry["path"] for entry in parsed["entries"]], ["file.txt"])
