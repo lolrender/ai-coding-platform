@@ -7,6 +7,9 @@ A local-first coding workspace built with Python 3.14+ and browser-native HTML, 
 - Register local projects and browse their files.
 - Edit supported text files with the vendored CodeMirror editor and conflict-aware saving.
 - Inspect Git status, history, and diffs through bounded read-only operations.
+- Create immutable, project-scoped Git checkpoints without changing the normal index, HEAD, branches, or tags.
+- Preview checkpoint changes and perform guarded, selected-path restores with explicit per-path conflict approval.
+- Inspect interrupted or partially completed restore operations and their recovery checkpoints.
 - Create task records, save progress/context notes, and review persisted activity, run records, and approval history.
 - Create isolated per-run workspaces, inspect changes, review them, apply selected changes, and inspect/finalize recovery data through the authenticated HTTP API.
 
@@ -19,6 +22,17 @@ python3 -m ai_platform
 ```
 
 The server binds to loopback by default. Use the one-time startup token printed in the terminal to unlock the browser session. Keep the server local; do not expose it to a network.
+
+## Checkpoint restore boundaries
+
+Restore is a deliberate, multi-step operation:
+
+- The app shows the checkpoint delta and affected paths before execution.
+- Conflicting paths are skipped unless individually approved.
+- A complete pre-restore checkpoint must be created and verified before any project file is changed.
+- Restore does not change Git's index, HEAD, branch, tags, or commits.
+- Recovery checkpoints protect supported working-tree file contents and modes; they do not preserve or reconstruct the staged/unstaged distinction.
+- Unsupported paths, stale previews, incomplete checkpoints, and incomplete recovery coverage fail closed.
 
 ## Important execution boundary
 
