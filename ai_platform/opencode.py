@@ -215,8 +215,10 @@ class OpenCodeHTTPClient:
         return payload
 
     def submit_prompt(self, session_id: str, text: str) -> None:
-        if not isinstance(text, str) or not text.strip() or len(text) > 32768:
-            raise ValueError("OpenCode prompt must contain 1 to 32768 characters.")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("OpenCode prompt must not be empty.")
+        if len(text.encode("utf-8")) > 32 * 1024:
+            raise ValueError("OpenCode prompt exceeds the 32 KiB UTF-8 limit.")
         path = self._session_path(session_id, "/prompt_async")
         self._json(
             "POST",
