@@ -40,6 +40,7 @@ CHECKPOINTS_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/checkpoints$")
 CHECKPOINT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/checkpoints/([0-9a-f]{32})$")
 CHECKPOINT_RESTORE_PREVIEW_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/checkpoints/([0-9a-f]{32})/restore-preview$")
 CHECKPOINT_RESTORE_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/checkpoints/([0-9a-f]{32})/restore$")
+RESTORE_OPERATIONS_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/restore-operations$")
 WORKSPACE_CREATE_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces$")
 WORKSPACE_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})$")
 WORKSPACE_REVIEW_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})/review$")
@@ -397,6 +398,16 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 payload["preview_token"], payload["confirm"], payload["overwrite_conflicts"],
             )
             self._send_json(200, result)
+            return
+
+        restore_operations_route = RESTORE_OPERATIONS_ROUTE.match(path)
+        if restore_operations_route:
+            if method != "GET":
+                raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
+            self._require_auth()
+            self._reject_unknown_query(set())
+            operations = self.server.checkpoint_restore.list_recovery_operations(restore_operations_route.group(1))
+            self._send_json(200, {"operations": operations})
             return
 
         checkpoint_route = CHECKPOINT_ROUTE.match(path)
