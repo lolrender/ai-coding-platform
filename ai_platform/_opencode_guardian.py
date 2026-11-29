@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 
 _shutdown_requested = False
@@ -41,19 +42,27 @@ def _terminate_group(child: subprocess.Popen[bytes], grace: float) -> None:
         os.killpg(child.pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
-    try:
-        child.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(child.pid, 0)
-    except ProcessLookupError:
-        pass
-    else:
+
+    deadline = time.monotonic() + grace
+    while True:
+        if child.poll() is None:
+            try:
+                child.wait(timeout=min(0.05, max(0.0, deadline - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                pass
         try:
-            os.killpg(child.pid, signal.SIGKILL)
+            os.killpg(child.pid, 0)
         except ProcessLookupError:
-            pass
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            break
+        time.sleep(min(0.02, remaining))
+
     if child.poll() is None:
         child.wait(timeout=grace + 1.0)
 
@@ -131,8 +140,8 @@ def main() -> int:
                 disconnected = True
                 break
 
-    if disconnected or _shutdown_requested:
-        _terminate_group(child, grace)
+    # Also reap descendants if the session leader exits on its own.
+    _terminate_group(child, grace)
     returncode = child.wait()
     for thread in forwarders:
         thread.join(timeout=2)
