@@ -350,11 +350,12 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         preview = self.preview(["tracked.txt"])
         self.assertEqual(preview.status, 200, preview.text)
         with self.harness.server.database.connect() as connection:
-            connection.execute(
-                "UPDATE checkpoint_restore_previews SET expires_at = 0 WHERE id = ?",
+            row = connection.execute(
+                "SELECT expires_at FROM checkpoint_restore_previews WHERE id = ?",
                 (preview.json()["preview_id"],),
-            )
-        expired = self.execute(preview.json())
+            ).fetchone()
+        with patch("ai_platform.checkpoint_restore.time.time", return_value=row["expires_at"] + 1):
+            expired = self.execute(preview.json())
         self.assertEqual(expired.status, 409)
         self.assertEqual(expired.json()["error"]["code"], "restore_preview_expired")
 
