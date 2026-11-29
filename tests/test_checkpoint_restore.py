@@ -181,6 +181,24 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(restored.status, 200, restored.text)
         self.assertEqual((self.root / "tracked.txt").read_bytes(), b"checkpoint version\n")
 
+    def test_already_restored_worktree_does_not_need_conflict_approval(self) -> None:
+        (self.root / "tracked.txt").write_bytes(b"staged local edit\\n")
+        self.git("add", "--", "tracked.txt")
+        (self.root / "tracked.txt").write_bytes(b"checkpoint version\\n")
+
+        preview = self.preview(["tracked.txt"])
+
+        self.assertEqual(preview.status, 200, preview.text)
+        row = preview.json()["paths"][0]
+        self.assertEqual(row["status"], "already_target")
+        self.assertFalse(row["conflict"])
+        self.assertTrue(row["index_effect"])
+        result = self.execute(preview.json())
+        self.assertEqual(result.status, 200, result.text)
+        self.assertEqual(result.json()["status"], "completed")
+        self.assertIsNone(result.json()["pre_restore_checkpoint_id"])
+        self.assertEqual(result.json()["paths"][0]["status"], "already_target")
+
     def test_staged_conflict_requires_approval_and_index_is_never_changed(self) -> None:
         (self.root / "tracked.txt").write_bytes(b"staged local edit\n")
         self.git("add", "--", "tracked.txt")
