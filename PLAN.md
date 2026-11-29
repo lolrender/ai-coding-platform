@@ -4,7 +4,7 @@
 **Repository:** `lolrender/ai-coding-platform` (private GitHub repository)  
 **Target:** Local-first, lightweight, dark-themed web platform for AI-assisted coding  
 **Primary hardware:** Arch Linux XFCE Chromebook, Intel Celeron N4020, approximately 4 GB RAM  
-**Last verified application-code commit:** `1223975ac8cf8d02f238fd2d5b257a749a7c2e14`
+**Latest merged application-code commit:** `4b8aa09456d1bbe8369db4e8a33a2e17a786ba44`
 
 ### Current delivery snapshot (2026-11-29)
 
@@ -13,8 +13,8 @@
 - **M2.4B — Workspace HTTP lifecycle:** implemented. The authenticated API exposes per-run workspace creation, inspection, review, selected apply, recovery inspection/finalization, and discard. Filesystem and recovery safeguards remain in `WorkspaceService`.
 - **M2.5 — Task planning/history UI:** implemented. The UI can create task records, append context/progress notes, and inspect activity, run records, and approval history. The UI does not create run records or launch provider processes.
 - **M2.6A/B and M2.7 — Git checkpoints and guarded restore:** implementation is merged. Checkpoint creation, immutable storage, preview-bound delta restore, explicit per-path conflict approval, mandatory verified recovery checkpoints, and interrupted-restore reporting are available. The final Python 3.14 CI run passed all 423 tests. Manual acceptance on the target Chromebook remains to be performed.
-- **M3 — OpenCode protocol foundation:** M3.1 and M3.2 are implemented and merged. The repository now has a loopback-only HTTP/SSE client, health/version checks, session operations, agent permission inspection, registered tool-ID discovery, per-prompt allow/deny maps, MCP connection checks, and fixture coverage. This is protocol groundwork only; it does not launch OpenCode or submit live prompts.
-- **M3 remaining:** process manager, isolated runtime/config generation, remote HTTP MCP tool server, event normalization, session adapter, task/run integration, reconnect/cancellation handling, and independent isolation verification. Real provider execution remains **NO-GO** until those security gates pass.
+- **M3 — OpenCode protocol foundation:** M3.1–M3.3 are implemented and merged. The repository has a loopback-only HTTP/SSE client, health/version checks, session operations, agent permission inspection, registered tool-ID discovery, explicit per-prompt tool maps, MCP connection checks, and bounded event normalization with fixture coverage. This remains protocol groundwork; it does not launch OpenCode or submit live prompts.
+- **M3 remaining:** supervised process lifecycle, isolated runtime/config generation, remote HTTP MCP tool server, session adapter, task/run integration, reconnect/cancellation handling, and independent isolation verification. Real provider execution remains **NO-GO** until all security gates pass.
 - **M4–M7:** not started. PTY terminal, additional providers, and cross-engine failover remain later milestones.
 
 The GitHub Actions workflow checks Python 3.14 compilation, browser-module syntax, and the full standard-library unittest suite. `AGENTS.md` is the concise, current guide for coding-agent sessions; this plan remains the formal milestone and safety contract.
@@ -1943,8 +1943,8 @@ After the first release, and only after the relevant verification gate:
 
 The user explicitly authorized implementation and direct repository changes in the current project conversation on **November 28, 2026**. This supersedes the original pre-implementation approval requirement above the plan's history. It does not waive milestone acceptance, regression tests, or the security requirements in this document and the M2 safety addenda.
 
-**Next formal increment:** M3.3 — OpenCode event normalization and adapter contract tests. M2.6A/B and M2.7 are merged; the full Python 3.14 suite has passed, while manual acceptance on the target Chromebook remains pending.
+**Next formal increment:** M3.4 — supervised OpenCode runtime lifecycle and isolation contract. M3.1–M3.3 are merged; M3.3 passed the complete Python 3.14 CI suite on its final head. M2.6A/B and M2.7 are merged; manual acceptance on the target Chromebook remains pending.
 
-M3.1 and M3.2 protocol foundations are merged. Real provider execution remains **NO-GO** until process isolation, listener/network containment, credential separation, cancellation, and resource controls are implemented and independently tested. Provider support must not be claimed without current official-documentation, protocol, terms, eligibility, authentication, and live-smoke verification for the selected version and mode.
+M3.4 must begin with a fail-closed process-supervision and isolation contract, then fixture-driven tests for launch configuration, environment allowlisting, process-group lifecycle, bounded output, timeout/cancellation, and cleanup. It must not enable live provider execution. Network/listener containment, credential separation, and resource controls must be independently proven before a later milestone can wire a real provider into task/run execution. Real provider execution remains **NO-GO**. Provider support must not be claimed without current official-documentation, protocol, terms, eligibility, authentication, and live-smoke verification for the selected version and mode.
 
 Each milestone must be implemented on its own branch, reviewed against its contracts, tested on CI, and merged only when its acceptance criteria pass. Preserve existing user data and work; do not use force pushes or destructive cleanup. Keep generated audit/report clutter out of the repository.
