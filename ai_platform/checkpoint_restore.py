@@ -62,8 +62,9 @@ class CheckpointRestoreService:
         self.config = config
         self.checkpoints = checkpoints
         self.runner = checkpoints.runner
-        self._locks: dict[str, threading.Lock] = {}
-        self._registry_lock = threading.Lock()
+        # Checkpoint creation and restore share one reentrant project lock so a
+        # manual snapshot cannot capture a half-applied multi-file restore.
+        self._locks = checkpoints._locks
         self._recover_interrupted_executions()
 
     def _recover_interrupted_executions(self) -> None:
@@ -97,13 +98,8 @@ class CheckpointRestoreService:
                     (_json(result), row["id"]),
                 )
 
-    def _lock_for(self, project_id: str) -> threading.Lock:
-        with self._registry_lock:
-            lock = self._locks.get(project_id)
-            if lock is None:
-                lock = threading.Lock()
-                self._locks[project_id] = lock
-            return lock
+    def _lock_for(self, project_id: str) -> threading.RLock:
+        return self._locks[project_id]
 
     def _git(self, root: Path, args: list[str], *, max_bytes: int | None = None) -> bytes:
         result = self.runner.run(
