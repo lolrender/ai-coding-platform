@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from tests import ServerHarness
@@ -116,6 +117,42 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(self.git("symbolic-ref", "HEAD").decode().strip(), self.branch_before)
         self.assertEqual(self.git("ls-files", "--stage", "-z"), self.index_before)
         self.assertEqual(len(self.harness.request("GET", self.collection_url).json()["checkpoints"]), 2)
+
+    def test_partial_failure_keeps_pre_restore_checkpoint(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["gone.txt", "new.txt", "tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        service = self.harness.server.checkpoint_restore
+        real_apply = service._apply_one
+        calls = 0
+
+        def fail_second(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return real_apply(*args, **kwargs)
+            raise OSError("simulated restore failure")
+
+        with patch.object(service, "_apply_one", side_effect=fail_second):
+            result = self.execute(preview.json())
+
+        self.assertEqual(result.status, 200, result.text)
+        payload = result.json()
+        self.assertEqual(payload["status"], "partial_failure")
+        self.assertTrue(payload["pre_restore_checkpoint_id"])
+        recovery = self.harness.server.checkpoints.get(
+            self.project["id"], payload["pre_restore_checkpoint_id"]
+        )
+        self.assertEqual(recovery["status"], "complete")
+        self.assertEqual(
+            self.git("show", f"{recovery['checkpoint_commit_sha']}:gone.txt"),
+            b"base deletion\\n",
+        )
+        self.assertFalse((self.root / "gone.txt").exists())
+        self.assertFalse((self.root / "new.txt").exists())
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
+        self.assertEqual(self.git("ls-files", "--stage", "-z"), self.index_before)
+        self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.head_before)
 
     def test_unstaged_conflict_requires_per_path_approval(self) -> None:
         (self.root / "tracked.txt").write_bytes(b"local divergent edit\n")
