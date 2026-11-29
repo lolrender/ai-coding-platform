@@ -10,6 +10,7 @@ from ai_platform.opencode_sandbox import (
     SandboxUnavailable,
     build_filesystem_sandbox_command,
     resolve_bwrap,
+    build_sandbox_environment,
 )
 
 
@@ -50,7 +51,12 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
         self.assertIn("--unshare-ipc", command)
         self.assertIn("--unshare-uts", command)
         self.assertIn("--disable-userns", command)
-        self.assertIn("--clearenv", command)
+        self.assertNotIn("--clearenv", command)
+        self.assertNotIn("test-secret-not-for-logs", command)
+        environment = build_sandbox_environment(username="opencode", password="test-secret-not-for-logs")
+        self.assertEqual(environment["HOME"], "/run/ai-platform/home")
+        self.assertEqual(environment["OPENCODE_SERVER_PASSWORD"], "test-secret-not-for-logs")
+        self.assertEqual(set(environment), {"PATH", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR", "LANG", "LC_ALL", "OPENCODE_SERVER_USERNAME", "OPENCODE_SERVER_PASSWORD"})
         self.assertIn("--ro-bind\n/usr\n/usr", joined)
         self.assertIn(f"--bind\n{self.workspace}\n/workspace", joined)
         self.assertIn(f"--bind\n{self.runtime}\n/run/ai-platform", joined)
@@ -116,7 +122,8 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
             workspace=self.workspace, runtime_root=self.runtime,
             username="opencode", password="test-secret-not-for-logs",
         )
-        result = subprocess.run(command, capture_output=True, text=True, timeout=10, check=False)
+        environment = build_sandbox_environment(username="opencode", password="test-secret-not-for-logs")
+        result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=10, check=False)
         if result.returncode != 0 and ("Operation not permitted" in result.stderr
                                        or "No permissions to create a new namespace" in result.stderr):
             self.skipTest(f"unprivileged namespaces unavailable: {result.stderr.strip()}")

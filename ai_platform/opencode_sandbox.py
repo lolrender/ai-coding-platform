@@ -113,7 +113,6 @@ def build_filesystem_sandbox_command(
         "--unshare-ipc",
         "--unshare-uts",
         "--disable-userns",
-        "--clearenv",
         "--ro-bind", "/usr", "/usr",
         "--symlink", "usr/bin", "/bin",
         "--symlink", "usr/lib", "/lib",
@@ -138,16 +137,6 @@ def build_filesystem_sandbox_command(
         "--dir", "/workspace",
         "--bind", str(workspace_path), "/workspace",
         "--chdir", "/workspace",
-        "--setenv", "PATH", "/usr/bin:/bin",
-        "--setenv", "HOME", f"{_SANDBOX_RUNTIME_ROOT}/home",
-        "--setenv", "XDG_CONFIG_HOME", f"{_SANDBOX_RUNTIME_ROOT}/config",
-        "--setenv", "XDG_DATA_HOME", f"{_SANDBOX_RUNTIME_ROOT}/data",
-        "--setenv", "XDG_STATE_HOME", f"{_SANDBOX_RUNTIME_ROOT}/state",
-        "--setenv", "TMPDIR", f"{_SANDBOX_RUNTIME_ROOT}/tmp",
-        "--setenv", "LANG", "C.UTF-8",
-        "--setenv", "LC_ALL", "C.UTF-8",
-        "--setenv", "OPENCODE_SERVER_USERNAME", username,
-        "--setenv", "OPENCODE_SERVER_PASSWORD", password,
     ]
 
     if binary_path.is_relative_to(Path("/usr")):
@@ -162,3 +151,24 @@ def build_filesystem_sandbox_command(
 
     command.extend(["--", sandbox_executable, *arguments])
     return command
+
+
+def build_sandbox_environment(*, username: str, password: str) -> dict[str, str]:
+    """Return the complete child environment without exposing secrets in argv."""
+    if (
+        not isinstance(username, str) or not username or "\x00" in username
+        or not isinstance(password, str) or not password or "\x00" in password
+    ):
+        raise SandboxUnavailable("OpenCode sandbox credentials are invalid.")
+    return {
+        "PATH": "/usr/bin:/bin",
+        "HOME": f"{_SANDBOX_RUNTIME_ROOT}/home",
+        "XDG_CONFIG_HOME": f"{_SANDBOX_RUNTIME_ROOT}/config",
+        "XDG_DATA_HOME": f"{_SANDBOX_RUNTIME_ROOT}/data",
+        "XDG_STATE_HOME": f"{_SANDBOX_RUNTIME_ROOT}/state",
+        "TMPDIR": f"{_SANDBOX_RUNTIME_ROOT}/tmp",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "OPENCODE_SERVER_USERNAME": username,
+        "OPENCODE_SERVER_PASSWORD": password,
+    }
