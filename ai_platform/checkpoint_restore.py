@@ -989,6 +989,7 @@ class CheckpointRestoreService:
                                 "path": path,
                                 "status": "failed",
                                 "reason": getattr(exc, "code", "restore_operation_failed"),
+                                "index_effect": item.get("index_effect"),
                             })
                             break
                     repository_after = self._repository_state(root, payload["object_format"])
@@ -1015,7 +1016,11 @@ class CheckpointRestoreService:
                             and actual.get("git_oid") == target_entry.get("oid")
                         )
                         if not matches and not any(row.get("path") == path and row.get("status") == "failed" for row in outcomes):
-                            outcomes.append({"path": path, "status": "failed", "reason": "post_restore_verification_failed"})
+                            outcomes.append({
+                                "path": path, "status": "failed",
+                                "reason": "post_restore_verification_failed",
+                                "index_effect": item.get("index_effect"),
+                            })
                     failed = any(item["status"] == "failed" for item in outcomes)
                     result = {
                         "status": "partial_failure" if failed else ("completed_with_skips" if any(item["status"] == "skipped_conflict" for item in outcomes) else "completed"),
