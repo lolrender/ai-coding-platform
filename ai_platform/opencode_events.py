@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Mapping
 
 from .agents import AgentEvent, AgentEventKind
 from .opencode import OpenCodeEvent, OpenCodeProtocolError
@@ -55,7 +54,7 @@ def parse_opencode_event(event: OpenCodeEvent) -> OpenCodeEventEnvelope:
     return OpenCodeEventEnvelope(event_id, event_type, properties)
 
 
-def _session_matches(properties: Mapping[str, object], session_id: str) -> bool:
+def _session_matches(properties: dict[str, object], session_id: str) -> bool:
     candidate = properties.get("sessionID")
     if not isinstance(candidate, str) or not candidate:
         raise OpenCodeProtocolError("OpenCode session event is missing its session ID.")
@@ -65,7 +64,7 @@ def _session_matches(properties: Mapping[str, object], session_id: str) -> bool:
 def _clean_summary(value: object, fallback: str) -> str:
     if not isinstance(value, str):
         return fallback
-    cleaned = " ".join("".join(ch for ch in value if ch >= " " and ch != "\x7f").split())
+    cleaned = " ".join("".join(ch for ch in value if ch.isprintable() or ch.isspace()).split())
     if not cleaned:
         return fallback
     return cleaned[:MAX_SUMMARY_CHARS]
@@ -109,6 +108,17 @@ def decode_opencode_event(event: OpenCodeEvent, session_id: str) -> AgentEvent |
             },
         )
 
+    session_event_types = {
+        "session.status",
+        "session.idle",
+        "session.deleted",
+        "session.error",
+        "message.part.delta",
+        "message.part.updated",
+        "permission.asked",
+    }
+    if event_type not in session_event_types:
+        return None
     if not _session_matches(properties, session_id):
         return None
 
