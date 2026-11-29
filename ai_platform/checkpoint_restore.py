@@ -162,6 +162,25 @@ class CheckpointRestoreService:
             "unmerged": sorted(set(unmerged)),
         }
 
+    def _open_root(self, root: Path) -> int:
+        try:
+            fd = _open_absolute_directory(root, preserve_atime=True)
+            opened = os.fstat(fd)
+            path_info = os.lstat(root)
+        except OSError as exc:
+            raise AppError(409, "restore_project_changed", "The registered project root cannot be opened safely.") from exc
+        if (
+            not stat.S_ISDIR(opened.st_mode)
+            or not stat.S_ISDIR(path_info.st_mode)
+            or stat.S_ISLNK(path_info.st_mode)
+            or (opened.st_dev, opened.st_ino) != (path_info.st_dev, path_info.st_ino)
+            or opened.st_uid != os.geteuid()
+            or opened.st_mode & 0o022
+        ):
+            os.close(fd)
+            raise AppError(409, "restore_project_unsafe", "The registered project root changed or has unsafe permissions.")
+        return fd
+
     def _open_parent(self, root_fd: int, parts: tuple[str, ...]) -> tuple[int | None, list[dict[str, int]], str | None]:
         fd = os.dup(root_fd)
         chain: list[dict[str, int]] = []
@@ -360,7 +379,7 @@ class CheckpointRestoreService:
             repo_state = self._repository_state(root, object_format)
             if repo_state["unmerged"]:
                 raise AppError(409, "restore_unmerged_index", "Resolve all unmerged Git index entries before restoring.", {"paths": repo_state["unmerged"][:100]})
-            root_fd = _open_absolute_directory(root, preserve_atime=True)
+            root_fd = self._open_root(root)
             try:
                 total_target_bytes = 0
                 path_rows: list[dict[str, Any]] = []
@@ -481,6 +500,10 @@ class CheckpointRestoreService:
                     "paths": path_rows,
                 }
                 with self.database.connect() as connection:
+                    connection.execute(
+                        "UPDATE checkpoint_restore_previews SET state = 'expired' WHERE state = 'pending' AND expires_at <= ?",
+                        (time.time(),),
+                    )
                     connection.execute(
                         """INSERT INTO checkpoint_restore_previews (
                             id, token_sha256, project_id, checkpoint_id, created_at,
@@ -617,6 +640,8 @@ class CheckpointRestoreService:
                 if row["expires_at"] <= time.time():
                     raise AppError(409, "restore_preview_expired", "The restore preview expired; create a new preview.")
                 payload = json.loads(row["payload_json"])
+                if hashlib.sha256(_json(payload["paths"]).encode("utf-8")).hexdigest() != payload.get("preview_diff_sha256"):
+                    raise AppError(409, "restore_preview_corrupt", "The saved restore preview failed its integrity check.")
                 if approved != payload["overwrite_conflicts"]:
                     raise AppError(400, "restore_conflict_confirmation_mismatch", "The confirmed conflict paths do not match the preview.")
                 connection.execute(
@@ -650,7 +675,7 @@ class CheckpointRestoreService:
                     or repo_before["index_sha256"] != payload["index_sha256"]
                 ):
                     raise AppError(409, "restore_preview_stale", "HEAD, branch, or Git index changed after preview; create a new preview.")
-                root_fd = _open_absolute_directory(root, preserve_atime=True)
+                root_fd = self._open_root(root)
                 try:
                     for path, expected in payload["path_fingerprints"].items():
                         actual, _ = self._capture_path(root_fd, path, payload["object_format"])
@@ -691,6 +716,28 @@ class CheckpointRestoreService:
                                 "reason": getattr(exc, "code", "restore_operation_failed"),
                             })
                             break
+                    repository_after = self._repository_state(root, payload["object_format"])
+                    repository_preserved = (
+                        repository_after["head"] == payload["head"]
+                        and repository_after["branch"] == payload["branch"]
+                        and repository_after["index_sha256"] == payload["index_sha256"]
+                    )
+                    if not repository_preserved:
+                        outcomes.append({"path": None, "status": "failed", "reason": "repository_state_changed"})
+                    for item in payload["paths"]:
+                        path = item["path"]
+                        target_entry = item.get("target")
+                        if item["status"] == "not_restorable":
+                            continue
+                        actual, _ = self._capture_path(root_fd, path, payload["object_format"])
+                        matches = (
+                            actual.get("kind") == "absent" if target_entry is None else
+                            actual.get("kind") == "file"
+                            and actual.get("mode") == target_entry.get("mode")
+                            and actual.get("git_oid") == target_entry.get("oid")
+                        )
+                        if not matches and not any(row.get("path") == path and row.get("status") == "failed" for row in outcomes):
+                            outcomes.append({"path": path, "status": "failed", "reason": "post_restore_verification_failed"})
                     failed = any(item["status"] == "failed" for item in outcomes)
                     result = {
                         "status": "partial_failure" if failed else "completed",
@@ -698,8 +745,8 @@ class CheckpointRestoreService:
                         "checkpoint_id": checkpoint_id,
                         "pre_restore_checkpoint_id": pre_restore_id,
                         "paths": outcomes,
-                        "index_preserved": True,
-                        "head_preserved": True,
+                        "index_preserved": repository_after["index_sha256"] == payload["index_sha256"],
+                        "head_preserved": repository_after["head"] == payload["head"] and repository_after["branch"] == payload["branch"],
                         "recovery_note": "The pre-restore checkpoint covers supported working-tree bytes only; it does not restore the Git index or staged/unstaged distinction.",
                     }
                     self._mark_preview(preview_id, "failed" if failed else "consumed", result)
