@@ -664,7 +664,7 @@ class TestGitStatusParser(BaseGitTest):
 
     def test_porcelain_v2_recognizes_detached_head_and_submodule_state(self):
         parsed = git_service._parse_status_porcelain_v2(
-            b"# branch.head (detached)\\x00"
+            b"# branch.head (detached)\x00"
             b"1 .M S.. 160000 160000 160000 aaaa bbbb module\\x00"
         )
         self.assertTrue(parsed["detached"])
