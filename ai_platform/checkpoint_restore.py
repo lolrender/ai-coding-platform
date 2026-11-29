@@ -193,31 +193,37 @@ class CheckpointRestoreService:
                     info = os.stat(part, dir_fd=fd, follow_symlinks=False)
                 except FileNotFoundError:
                     os.close(fd)
+                    fd = -1
                     return None, chain, "missing_parent"
                 if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()\n                        or info.st_mode & (0o022 | stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)):
                     os.close(fd)
+                    fd = -1
                     return None, chain, "unsafe_parent"
                 try:
                     next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
                 except OSError as exc:
                     os.close(fd)
+                    fd = -1
                     raise AppError(409, "restore_path_unsafe", "A parent directory changed during safe access.") from exc
                 try:
                     opened = os.fstat(next_fd)
                 except OSError as exc:
                     os.close(next_fd)
                     os.close(fd)
+                    fd = -1
                     raise AppError(409, "restore_path_unsafe", "A parent directory could not be verified safely.") from exc
                 if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                     os.close(next_fd)
                     os.close(fd)
+                    fd = -1
                     return None, chain, "changed_parent"
                 chain.append({"dev": opened.st_dev, "ino": opened.st_ino, "mode": opened.st_mode})
                 os.close(fd)
                 fd = next_fd
             return fd, chain, None
         except BaseException:
-            os.close(fd)
+            if fd >= 0:
+                os.close(fd)
             raise
 
     def _capture_path(
@@ -407,6 +413,8 @@ class CheckpointRestoreService:
                 raise AppError(409, "restore_no_changes", "This checkpoint contains no restorable changes relative to its base.")
             if not selected:
                 selected = delta
+            if len(selected) > self.config.restore_max_paths:
+                raise AppError(413, "restore_selection_too_large", "The restore preview contains too many paths; select a smaller subset.")
             if not set(selected).issubset(delta):
                 raise AppError(400, "restore_invalid_selection", "The selected paths are not all part of this checkpoint's restore delta.")
             repo_state = self._repository_state(root, object_format)
