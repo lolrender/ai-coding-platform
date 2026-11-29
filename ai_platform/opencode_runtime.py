@@ -246,19 +246,33 @@ class OpenCodeRuntime:
             grace = self.termination_grace_seconds
         if process is None:
             raise OpenCodeRuntimeError("OpenCode runtime has not been started.")
-        if process.poll() is None:
+
+        # The session leader can exit on SIGTERM while a descendant ignores it.
+        # Waiting only for the leader would leave that descendant running.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+
+        # Reap any remaining members of the dedicated process group even when
+        # the original leader has already exited. This is best-effort cleanup;
+        # it is not a substitute for an OS supervisor surviving app crashes.
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
             try:
-                os.killpg(process.pid, signal.SIGTERM)
+                os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            try:
-                process.wait(timeout=grace)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait(timeout=grace)
+
+        if process.poll() is None:
+            process.wait(timeout=grace)
         for thread in self._threads:
             thread.join(timeout=1)
         return self.snapshot()
@@ -268,7 +282,7 @@ class OpenCodeRuntime:
             if self._closed:
                 return
             process = self._process
-        if process is not None and process.poll() is None:
+        if process is not None:
             self.stop()
         with self._lock:
             for thread in self._threads:

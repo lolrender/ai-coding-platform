@@ -96,6 +96,44 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+
+    def test_stop_kills_descendants_that_outlive_the_session_leader(self) -> None:
+        child_pid_file = self.root / "child.pid"
+        child_pid_path = repr(str(child_pid_file))
+        parent_source = (
+            "import os, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+            "child = os.fork()\n"
+            "if child == 0:\n"
+            "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "    with open(" + child_pid_path + ", 'w') as stream: "
+            "stream.write(str(os.getpid()))\n"
+            "    time.sleep(60)\n"
+            "    os._exit(0)\n"
+            "while not os.path.exists(" + child_pid_path + "): "
+            "time.sleep(0.01)\n"
+            "time.sleep(60)\n"
+        )
+        self._write_executable(parent_source)
+        runtime = OpenCodeRuntime(termination_grace_seconds=0.1)
+        try:
+            runtime.start(self.executable, self.workspace)
+            import time
+            deadline = time.monotonic() + 5
+            while not child_pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(child_pid_file.exists(), "child process did not start")
+            child_pid = int(child_pid_file.read_text(encoding="utf-8"))
+            stopped = runtime.stop()
+            self.assertFalse(stopped.running)
+            # A killed child may briefly remain as a zombie until collected.
+            stat_path = Path(f"/proc/{child_pid}/stat")
+            if stat_path.exists():
+                fields = stat_path.read_text(encoding="utf-8").split()
+                self.assertEqual(fields[2], "Z")
+        finally:
+            runtime.close()
+
     def test_password_is_redacted_from_captured_output(self) -> None:
         self._write_executable(
             "import os\n"
