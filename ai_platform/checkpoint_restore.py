@@ -555,6 +555,7 @@ class CheckpointRestoreService:
                 payload = {
                     "project_id": project_id,
                     "checkpoint_id": checkpoint_id,
+                    "expires_at": expires,
                     "checkpoint_commit_sha": checkpoint["checkpoint_commit_sha"],
                     "base_tree_sha": checkpoint["base_tree_sha"],
                     "target_tree_sha": checkpoint["target_tree_sha"],
@@ -911,6 +912,7 @@ class CheckpointRestoreService:
                 if (
                     not isinstance(stored_payload_hmac, str)
                     or not hmac.compare_digest(stored_payload_hmac, expected_payload_hmac)
+                    or payload.get("expires_at") != row["expires_at"]
                     or hashlib.sha256(_json(payload["paths"]).encode("utf-8")).hexdigest() != payload.get("preview_diff_sha256")
                 ):
                     raise AppError(409, "restore_preview_corrupt", "The saved restore preview failed its integrity check.")
