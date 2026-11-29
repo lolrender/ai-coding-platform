@@ -71,20 +71,20 @@ class OpenCodeRuntimeTests(unittest.TestCase):
 
 
     def test_application_crash_disconnects_guardian_and_kills_server(self) -> None:
-        self._write_executable("import time\\ntime.sleep(60)\\n")
+        self._write_executable("import time\ntime.sleep(60)\n")
         pid_file = self.root / "crash-pids.json"
         repo_root = Path(__file__).resolve().parents[1]
         app_source = (
-            "import json, os, sys\\n"
-            "from pathlib import Path\\n"
-            "from ai_platform.opencode_runtime import OpenCodeRuntime\\n"
-            "runtime = OpenCodeRuntime(termination_grace_seconds=0.1)\\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "from ai_platform.opencode_runtime import OpenCodeRuntime\n"
+            "runtime = OpenCodeRuntime(termination_grace_seconds=0.1)\n"
             "started = runtime.start(" + repr(str(self.executable)) + ", "
-            + repr(str(self.workspace)) + ")\\n"
+            + repr(str(self.workspace)) + ")\n"
             "Path(" + repr(str(pid_file)) + ").write_text(json.dumps({"
             "'child': started.pid, 'guardian': runtime._process.pid"
-            "}))\\n"
-            "os._exit(0)\\n"
+            "}))\n"
+            "os._exit(0)\n"
         )
         app_script = self.root / "crashing-app.py"
         app_script.write_text(app_source, encoding="utf-8")

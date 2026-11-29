@@ -181,7 +181,7 @@ class OpenCodeRuntime:
                             "termination_grace_seconds": self.termination_grace_seconds,
                         },
                         separators=(",", ":"),
-                    ).encode("utf-8") + b"\\n"
+                    ).encode("utf-8") + b"\n"
                 )
                 guardian.stdin.flush()
                 ready, _, _ = select.select([status_read], [], [], 5.0)
@@ -191,7 +191,7 @@ class OpenCodeRuntime:
                 if not isinstance(response, dict) or not isinstance(response.get("pid"), int):
                     raise OpenCodeRuntimeError("OpenCode guardian could not start the server process.")
                 child_pid = response["pid"]
-            except (OSError, ValueError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError, subprocess.SubprocessError, OpenCodeRuntimeError) as exc:
                 try:
                     if "guardian" in locals() and guardian.stdin is not None:
                         guardian.stdin.close()
@@ -359,7 +359,7 @@ class OpenCodeRuntime:
         # disappears before the request is fully handled.
         if process.stdin is not None and not process.stdin.closed:
             try:
-                process.stdin.write(b'{"command":"stop"}\\n')
+                process.stdin.write(b'{"command":"stop"}\n')
                 process.stdin.flush()
             except (BrokenPipeError, OSError, ValueError):
                 pass
