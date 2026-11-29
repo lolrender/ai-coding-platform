@@ -1,0 +1,742 @@
+from __future__ import annotations
+
+import base64
+import errno
+import hashlib
+import json
+import os
+import re
+import secrets
+import stat
+import tempfile
+import threading
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from . import git_service
+from .config import Config
+from .db import Database
+from .events import EventHub
+from .projects import ProjectStore
+from .security import AppError
+
+_ID = re.compile(r"^[0-9a-f]{32}$")
+_SHA1 = re.compile(r"^[0-9a-f]{40}$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOATIME", 0)
+_FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOATIME", 0)
+_CHUNK = 64 * 1024
+_SPECIAL_BITS = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX
+_XATTR_UNSUPPORTED = {
+    getattr(errno, "ENOSYS", errno.EINVAL),
+    getattr(errno, "ENOTSUP", errno.EINVAL),
+    getattr(errno, "EOPNOTSUPP", errno.EINVAL),
+}
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _stat_signature(info: os.stat_result) -> tuple[int, ...]:
+    return (
+        info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+        info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+    )
+
+
+def _valid_oid(value: bytes, object_format: str) -> str:
+    try:
+        text = value.strip().decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise AppError(503, "checkpoint_git_failed", "Git returned an invalid object identifier.") from exc
+    pattern = _SHA1 if object_format == "sha1" else _SHA256
+    if not pattern.fullmatch(text):
+        raise AppError(503, "checkpoint_git_failed", "Git returned an invalid object identifier.")
+    return text
+
+
+def _display_path(path: bytes) -> str:
+    return path.decode("utf-8", "backslashreplace")
+
+
+def _unsupported(path: bytes, reason: str) -> dict[str, str]:
+    try:
+        display = path.decode("utf-8", "strict")
+        return {"path": display, "reason": reason}
+    except UnicodeDecodeError:
+        return {
+            "path": _display_path(path),
+            "path_b64": base64.b64encode(path).decode("ascii"),
+            "reason": reason,
+        }
+
+
+class CheckpointService:
+    """Creates immutable Git-object snapshots without touching the real index or HEAD."""
+
+    def __init__(
+        self,
+        projects: ProjectStore,
+        database: Database,
+        config: Config,
+        event_hub: EventHub,
+    ) -> None:
+        self.projects = projects
+        self.database = database
+        self.config = config
+        self.event_hub = event_hub
+        self.runner = git_service.GitRunner(config)
+        self._locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
+
+    def _run(
+        self,
+        root: Path,
+        args: list[str],
+        *,
+        stdin_fd: int | None = None,
+        commit_timestamp: int | None = None,
+        max_bytes: int | None = None,
+        allow_returncodes: tuple[int, ...] = (0,),
+    ) -> bytes:
+        result = self.runner.run(
+            root,
+            args,
+            stdin_fd=stdin_fd,
+            commit_timestamp=commit_timestamp,
+            max_bytes=max_bytes,
+        )
+        if result.truncated:
+            raise AppError(413, "checkpoint_git_output_too_large", "Git returned more data than the checkpoint limit permits.")
+        if result.returncode not in allow_returncodes:
+            raise AppError(503, "checkpoint_git_failed", "A required Git checkpoint operation failed.")
+        return result.stdout
+
+    def _capture_state(self, root: Path, object_format: str) -> dict[str, Any]:
+        head_result = self.runner.run(root, ["rev-parse", "--verify", "--quiet", "HEAD"])
+        if head_result.truncated:
+            raise AppError(503, "checkpoint_git_failed", "Git returned an invalid HEAD response.")
+        if head_result.returncode == 0:
+            head = _valid_oid(head_result.stdout, object_format)
+            base_tree = _valid_oid(self._run(root, ["rev-parse", "--verify", "HEAD^{tree}"]), object_format)
+        elif head_result.returncode == 1:
+            head = None
+            with tempfile.TemporaryFile(mode="w+b") as empty:
+                empty.seek(0)
+                base_tree = _valid_oid(
+                    self._run(root, ["mktree", "-z"], stdin_fd=empty.fileno()),
+                    object_format,
+                )
+        else:
+            raise AppError(503, "checkpoint_git_failed", "Git could not determine the current HEAD.")
+
+        symbolic = self.runner.run(root, ["symbolic-ref", "--quiet", "HEAD"])
+        if symbolic.truncated:
+            raise AppError(503, "checkpoint_git_failed", "Git returned an invalid branch response.")
+        if symbolic.returncode == 0:
+            branch = symbolic.stdout.decode("utf-8", "strict").strip()
+            if not branch.startswith("refs/heads/"):
+                raise AppError(409, "checkpoint_repository_unsupported", "The repository HEAD is not a normal local branch.")
+        elif symbolic.returncode == 1:
+            branch = None
+        else:
+            raise AppError(503, "checkpoint_git_failed", "Git could not inspect the current branch.")
+
+        index_bytes = self._run(
+            root,
+            ["ls-files", "--stage", "-z"],
+            max_bytes=self.config.max_git_output_bytes,
+        )
+        gitlinks: list[bytes] = []
+        for item in index_bytes.split(b"\0"):
+            if not item:
+                continue
+            try:
+                metadata, path = item.split(b"\t", 1)
+                mode = metadata.split(b" ", 1)[0]
+            except ValueError as exc:
+                raise AppError(503, "checkpoint_index_invalid", "The repository index could not be parsed safely.") from exc
+            if mode == b"160000":
+                gitlinks.append(path)
+
+        return {
+            "head": head,
+            "base_tree": base_tree,
+            "branch": branch,
+            "index_sha256": hashlib.sha256(index_bytes).hexdigest(),
+            "gitlinks": gitlinks,
+        }
+
+    def _open_root(self, root: Path) -> tuple[int, tuple[int, ...]]:
+        try:
+            before = os.lstat(root)
+            if stat.S_ISLNK(before.st_mode) or not stat.S_ISDIR(before.st_mode):
+                raise AppError(403, "checkpoint_project_root_invalid", "The registered project root is not a real directory.")
+            if before.st_uid != os.geteuid() or before.st_mode & 0o022:
+                raise AppError(403, "checkpoint_project_root_unsafe", "The registered project root has unsafe ownership or permissions.")
+            fd = os.open(root, _DIR_FLAGS)
+            opened = os.fstat(fd)
+        except AppError:
+            raise
+        except OSError as exc:
+            raise AppError(403, "checkpoint_project_root_unavailable", "The registered project root cannot be opened safely.") from exc
+        signature = _stat_signature(opened)
+        if signature != _stat_signature(before):
+            os.close(fd)
+            raise AppError(409, "checkpoint_project_changed", "The registered project root changed while opening it.")
+        return fd, signature
+
+    def _open_directory(
+        self,
+        root_fd: int,
+        parts: tuple[bytes, ...],
+        directory_signatures: dict[tuple[bytes, ...], tuple[int, ...]],
+    ) -> int:
+        fd = os.dup(root_fd)
+        try:
+            for index, part in enumerate(parts, 1):
+                next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = next_fd
+                expected = directory_signatures.get(parts[:index])
+                if expected is None or _stat_signature(os.fstat(fd)) != expected:
+                    raise AppError(409, "checkpoint_project_changed", "A project directory changed during checkpoint creation.")
+            return fd
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+
+    def _enumerate(
+        self,
+        root: Path,
+        root_fd: int,
+        root_signature: tuple[int, ...],
+        gitlinks: list[bytes],
+    ) -> tuple[list[dict[str, Any]], dict[tuple[bytes, ...], tuple[int, ...]], list[dict[str, str]], list[str]]:
+        directories: dict[tuple[bytes, ...], tuple[int, ...]] = {(): root_signature}
+        entries: list[dict[str, Any]] = []
+        unsupported: list[dict[str, str]] = []
+        all_paths: list[str] = []
+        gitlink_set = set(gitlinks)
+        queue: list[tuple[bytes, ...]] = [()]
+        seen_entries = 0
+
+        while queue:
+            parts = queue.pop(0)
+            directory_fd = self._open_directory(root_fd, parts, directories)
+            try:
+                try:
+                    scanned = list(os.scandir(directory_fd))
+                except OSError as exc:
+                    raise AppError(403, "checkpoint_directory_unreadable", "A project directory could not be enumerated safely.") from exc
+                for entry in scanned:
+                    name_bytes = os.fsencode(entry.name)
+                    relative = b"/".join((*parts, name_bytes))
+                    seen_entries += 1
+                    if seen_entries > self.config.workspace_max_files:
+                        raise AppError(413, "checkpoint_file_limit", "The project contains more filesystem entries than the checkpoint limit permits.")
+                    if not parts and name_bytes == b".git":
+                        continue
+                    if relative in gitlink_set:
+                        unsupported.append(_unsupported(relative, "gitlink"))
+                        continue
+                    try:
+                        info = os.stat(name_bytes, dir_fd=directory_fd, follow_symlinks=False)
+                    except OSError:
+                        unsupported.append(_unsupported(relative, "stat_failed"))
+                        continue
+                    try:
+                        text_path = relative.decode("utf-8", "strict")
+                    except UnicodeDecodeError:
+                        entries.append({
+                            "path_bytes": relative,
+                            "text_path": None,
+                            "parts": (*parts, name_bytes),
+                            "info": info,
+                            "kind": "unsupported",
+                            "reason": "non_utf8_path",
+                        })
+                        continue
+
+                    if name_bytes == b".git":
+                        unsupported.append(_unsupported(relative, "nested_git_metadata"))
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                            entries.append({
+                                "path_bytes": relative,
+                                "text_path": text_path,
+                                "parts": (*parts, name_bytes),
+                                "info": info,
+                                "kind": "unsupported",
+                                "reason": "unsafe_directory",
+                            })
+                            continue
+                        signature = _stat_signature(info)
+                        directories[(*parts, name_bytes)] = signature
+                        entries.append({
+                            "path_bytes": relative,
+                            "text_path": text_path,
+                            "parts": (*parts, name_bytes),
+                            "info": info,
+                            "kind": "directory",
+                        })
+                        queue.append((*parts, name_bytes))
+                    else:
+                        if stat.S_ISREG(info.st_mode):
+                            kind = "file"
+                            reason = None
+                        elif stat.S_ISLNK(info.st_mode):
+                            kind = "unsupported"
+                            reason = "symlink"
+                        else:
+                            kind = "unsupported"
+                            reason = "special_file"
+                        entries.append({
+                            "path_bytes": relative,
+                            "text_path": text_path,
+                            "parts": (*parts, name_bytes),
+                            "info": info,
+                            "kind": kind,
+                            "reason": reason,
+                        })
+                        all_paths.append(text_path)
+            finally:
+                os.close(directory_fd)
+
+        # Git's own ignore engine is used in a single bounded, NUL-delimited batch.
+        candidate_paths = [item["path_bytes"] for item in entries if item["kind"] in ("file", "unsupported")]
+        ignored: set[bytes] = set()
+        if candidate_paths:
+            with tempfile.TemporaryFile(mode="w+b") as source:
+                for path in candidate_paths:
+                    source.write(path + b"\0")
+                source.flush()
+                source.seek(0)
+                result = self.runner.run(
+                    root,
+                    ["check-ignore", "-z", "--stdin"],
+                    stdin_fd=source.fileno(),
+                    max_bytes=self.config.max_git_output_bytes,
+                )
+            if result.truncated or result.returncode not in (0, 1):
+                raise AppError(503, "checkpoint_ignore_failed", "Git could not evaluate project ignore rules.")
+            ignored = {value for value in result.stdout.split(b"\0") if value}
+
+        selected: list[dict[str, Any]] = []
+        skipped_ignored: list[str] = []
+        for item in entries:
+            path_bytes = item["path_bytes"]
+            if path_bytes in ignored:
+                skipped_ignored.append(item["text_path"] or _display_path(path_bytes))
+                continue
+            if item["kind"] == "unsupported":
+                unsupported.append(_unsupported(path_bytes, item.get("reason", "unsupported_entry")))
+            elif item["kind"] == "file":
+                selected.append(item)
+
+        # Index gitlinks are always reported, even if their working-tree path is absent.
+        known_unsupported = {(row.get("path"), row.get("reason")) for row in unsupported}
+        for path in gitlinks:
+            try:
+                text_path = path.decode("utf-8", "strict")
+            except UnicodeDecodeError:
+                text_path = _display_path(path)
+            if (text_path, "gitlink") not in known_unsupported and not any(row.get("path_b64") == base64.b64encode(path).decode("ascii") for row in unsupported):
+                unsupported.append(_unsupported(path, "gitlink"))
+
+        return selected, directories, unsupported, sorted(set(skipped_ignored))
+
+    def _read_and_hash_file(
+        self,
+        root: Path,
+        root_fd: int,
+        item: dict[str, Any],
+        directories: dict[tuple[bytes, ...], tuple[int, ...]],
+        object_format: str,
+    ) -> dict[str, Any]:
+        parts: tuple[bytes, ...] = item["parts"]
+        parent_fd = self._open_directory(root_fd, parts[:-1], directories)
+        file_fd = -1
+        try:
+            try:
+                before_path = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+                file_fd = os.open(parts[-1], _FILE_FLAGS, dir_fd=parent_fd)
+                before_fd = os.fstat(file_fd)
+            except OSError as exc:
+                raise AppError(409, "checkpoint_file_changed", "A project file changed before it could be read.") from exc
+            expected = _stat_signature(item["info"])
+            if _stat_signature(before_path) != expected or _stat_signature(before_fd) != expected:
+                raise AppError(409, "checkpoint_file_changed", "A project file changed before it could be read.")
+            if (
+                before_fd.st_uid != os.geteuid()
+                or before_fd.st_nlink != 1
+                or before_fd.st_mode & _SPECIAL_BITS
+                or before_fd.st_mode & 0o022
+            ):
+                raise AppError(409, "checkpoint_file_unsupported", "A project file has unsupported ownership, link count, or mode.")
+            try:
+                if os.listxattr(file_fd):
+                    raise AppError(409, "checkpoint_file_unsupported", "A project file has extended attributes that cannot be preserved.")
+            except OSError as exc:
+                if exc.errno not in _XATTR_UNSUPPORTED:
+                    raise AppError(409, "checkpoint_file_unsupported", "A project file's extended attributes could not be inspected.") from exc
+
+            digest = hashlib.sha256()
+            total = 0
+            with tempfile.TemporaryFile(mode="w+b") as source:
+                while True:
+                    chunk = os.read(file_fd, _CHUNK)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > self.config.workspace_max_bytes:
+                        raise AppError(413, "checkpoint_byte_limit", "The project exceeds the checkpoint byte limit.")
+                    digest.update(chunk)
+                    source.write(chunk)
+                after_fd = os.fstat(file_fd)
+                if _stat_signature(after_fd) != expected or total != before_fd.st_size:
+                    raise AppError(409, "checkpoint_file_changed", "A project file changed while it was being read.")
+                source.flush()
+                source.seek(0)
+                oid = _valid_oid(
+                    self._run(
+                        root,
+                        ["hash-object", "-w", "--stdin", "--no-filters"],
+                        stdin_fd=source.fileno(),
+                    ),
+                    object_format,
+                )
+            mode = "100755" if before_fd.st_mode & 0o111 else "100644"
+            return {
+                "path": item["text_path"],
+                "path_bytes": parts,
+                "mode": mode,
+                "blob_sha": oid,
+                "size": total,
+                "sha256": digest.hexdigest(),
+            }
+        finally:
+            if file_fd >= 0:
+                os.close(file_fd)
+            os.close(parent_fd)
+
+    def _revalidate_tree(
+        self,
+        root: Path,
+        root_fd: int,
+        root_signature: tuple[int, ...],
+        directories: dict[tuple[bytes, ...], tuple[int, ...]],
+        files: list[dict[str, Any]],
+    ) -> None:
+        try:
+            if _stat_signature(os.fstat(root_fd)) != root_signature:
+                raise AppError(409, "checkpoint_project_changed", "The project root changed during checkpoint creation.")
+            path_info = os.lstat(root)
+            if _stat_signature(path_info) != root_signature:
+                raise AppError(409, "checkpoint_project_changed", "The registered project root changed during checkpoint creation.")
+        except OSError as exc:
+            raise AppError(409, "checkpoint_project_changed", "The registered project root changed during checkpoint creation.") from exc
+
+        for parts, expected in directories.items():
+            fd = self._open_directory(root_fd, parts, directories)
+            try:
+                if _stat_signature(os.fstat(fd)) != expected:
+                    raise AppError(409, "checkpoint_project_changed", "A project directory changed during checkpoint creation.")
+            finally:
+                os.close(fd)
+
+        for item in files:
+            parts = item["parts"]
+            parent_fd = self._open_directory(root_fd, parts[:-1], directories)
+            try:
+                info = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+            except OSError as exc:
+                os.close(parent_fd)
+                raise AppError(409, "checkpoint_file_changed", "A project file changed during checkpoint creation.") from exc
+            os.close(parent_fd)
+            if _stat_signature(info) != item["info_signature"]:
+                raise AppError(409, "checkpoint_file_changed", "A project file changed during checkpoint creation.")
+
+    def _build_tree(
+        self,
+        root: Path,
+        files: list[dict[str, Any]],
+        object_format: str,
+    ) -> str:
+        nodes: dict[tuple[bytes, ...], list[tuple[bytes, str, str]]] = {(): []}
+        for item in files:
+            parts = item["path_bytes"]
+            parent = parts[:-1]
+            nodes.setdefault(parent, []).append((parts[-1], "blob", item["blob_sha"]))
+            for depth in range(1, len(parts)):
+                nodes.setdefault(parts[:depth], [])
+
+        tree_oids: dict[tuple[bytes, ...], str] = {}
+        for directory in sorted(nodes, key=lambda value: len(value), reverse=True):
+            entries = list(nodes[directory])
+            for child, oid in tree_oids.items():
+                if len(child) == len(directory) + 1 and child[:-1] == directory:
+                    entries.append((child[-1], "tree", oid))
+            entries.sort(key=lambda value: value[0] + (b"/" if value[1] == "tree" else b"\0"))
+            with tempfile.TemporaryFile(mode="w+b") as source:
+                for name, kind, oid in entries:
+                    mode = b"040000" if kind == "tree" else next(
+                        item["mode"].encode("ascii")
+                        for item in files
+                        if item["path_bytes"][:-1] == directory and item["path_bytes"][-1] == name
+                    )
+                    source.write(mode + b" " + kind.encode("ascii") + b" " + oid.encode("ascii") + b"\t" + name + b"\0")
+                source.flush()
+                source.seek(0)
+                result = self.runner.run(
+                    root,
+                    ["mktree", "-z"],
+                    stdin_fd=source.fileno(),
+                    max_bytes=128,
+                )
+            if result.returncode != 0 or result.truncated:
+                raise AppError(503, "checkpoint_tree_failed", "Git could not construct the checkpoint tree.")
+            tree_oids[directory] = _valid_oid(result.stdout, object_format)
+        return tree_oids[()]
+
+    def _persist(
+        self,
+        project_id: str,
+        checkpoint_id: str,
+        ref_name: str,
+        status: str,
+        created_at: str,
+        state: dict[str, Any],
+        target_tree: str,
+        checkpoint_commit: str,
+        object_format: str,
+        files: list[dict[str, Any]],
+        byte_count: int,
+        manifest: dict[str, Any],
+        manifest_json: str,
+        manifest_sha256: str,
+    ) -> None:
+        with self.database.connect() as connection:
+            connection.execute(
+                """INSERT INTO checkpoints (
+                    id, project_id, ref_name, status, created_at, base_commit_sha,
+                    base_tree_sha, target_tree_sha, checkpoint_commit_sha, object_format,
+                    file_count, byte_count, manifest_json, manifest_sha256
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    checkpoint_id, project_id, ref_name, status, created_at, state["head"],
+                    state["base_tree"], target_tree, checkpoint_commit, object_format,
+                    len(files), byte_count, manifest_json, manifest_sha256,
+                ),
+            )
+
+    def create(self, project_id: str) -> dict[str, Any]:
+        project = self.projects.require(project_id)
+        with self._locks[project_id]:
+            root = Path(project.path)
+            try:
+                canonical = root.resolve(strict=True)
+            except OSError as exc:
+                raise AppError(404, "project_root_not_found", "The registered project directory no longer exists.") from exc
+            if canonical.as_posix() != project.path:
+                raise AppError(409, "checkpoint_project_changed", "The registered project path is no longer canonical.")
+            classification = git_service.classify_repo(self.runner, canonical)
+            if not classification.get("available"):
+                raise AppError(409, "checkpoint_repository_unsupported", "The registered project is not a supported Git working tree.", {"reason": classification.get("reason")})
+
+            root_fd, root_signature = self._open_root(canonical)
+            checkpoint_id = secrets.token_hex(16)
+            ref_name = f"refs/ai-platform/checkpoints/{project_id}/{checkpoint_id}"
+            created_at = _utc_now()
+            ref_created = False
+            try:
+                object_format = self._run(canonical, ["rev-parse", "--show-object-format"]).decode("ascii").strip()
+                if object_format not in ("sha1", "sha256"):
+                    raise AppError(409, "checkpoint_object_format_unsupported", "The repository uses an unsupported Git object format.")
+                state_before = self._capture_state(canonical, object_format)
+                selected, directories, unsupported, skipped_ignored = self._enumerate(
+                    canonical, root_fd, root_signature, state_before["gitlinks"]
+                )
+
+                prepared: list[dict[str, Any]] = []
+                byte_count = 0
+                for item in selected:
+                    info = item["info"]
+                    if (
+                        info.st_uid != os.geteuid()
+                        or info.st_nlink != 1
+                        or info.st_mode & _SPECIAL_BITS
+                        or info.st_mode & 0o022
+                    ):
+                        unsupported.append(_unsupported(item["path_bytes"], "unsafe_file_metadata"))
+                        continue
+                    if info.st_size < 0 or byte_count + info.st_size > self.config.workspace_max_bytes:
+                        raise AppError(413, "checkpoint_byte_limit", "The project exceeds the checkpoint byte limit.")
+                    hashed = self._read_and_hash_file(
+                        canonical, root_fd, item, directories, object_format
+                    )
+                    byte_count += hashed["size"]
+                    item["info_signature"] = _stat_signature(info)
+                    prepared.append(hashed | {"info_signature": _stat_signature(info), "parts": item["parts"]})
+
+                # Revalidate every enumerated directory and every captured file path before publishing a ref.
+                self._revalidate_tree(canonical, root_fd, root_signature, directories, prepared)
+                state_after = self._capture_state(canonical, object_format)
+                for key in ("head", "base_tree", "branch", "index_sha256"):
+                    if state_before[key] != state_after[key]:
+                        raise AppError(409, "checkpoint_repository_changed", "HEAD, the branch, or the Git index changed during checkpoint creation.")
+
+                target_tree = self._build_tree(canonical, prepared, object_format)
+                timestamp = int(datetime.now(timezone.utc).timestamp())
+                commit_args = ["commit-tree", target_tree]
+                if state_before["head"] is not None:
+                    commit_args.extend(["-p", state_before["head"]])
+                commit_args.extend(["-m", f"AI Coding Platform checkpoint {checkpoint_id}"])
+                checkpoint_commit = _valid_oid(
+                    self._run(canonical, commit_args, commit_timestamp=timestamp),
+                    object_format,
+                )
+
+                # Revalidate project files and Git state again immediately before the hidden ref CAS.
+                self._revalidate_tree(canonical, root_fd, root_signature, directories, prepared)
+                state_final = self._capture_state(canonical, object_format)
+                for key in ("head", "base_tree", "branch", "index_sha256"):
+                    if state_before[key] != state_final[key]:
+                        raise AppError(409, "checkpoint_repository_changed", "HEAD, the branch, or the Git index changed during checkpoint creation.")
+
+                zeros = "0" * (40 if object_format == "sha1" else 64)
+                self._run(
+                    canonical,
+                    ["update-ref", "--no-deref", ref_name, checkpoint_commit, zeros],
+                )
+                ref_created = True
+
+                # A final check catches a concurrent HEAD/index change that raced the ref creation.
+                state_published = self._capture_state(canonical, object_format)
+                if any(state_before[key] != state_published[key] for key in ("head", "base_tree", "branch", "index_sha256")):
+                    self._run(canonical, ["update-ref", "-d", "--no-deref", ref_name, checkpoint_commit])
+                    ref_created = False
+                    raise AppError(409, "checkpoint_repository_changed", "HEAD, the branch, or the Git index changed while publishing the checkpoint.")
+
+                status = "incomplete" if unsupported else "complete"
+                manifest = {
+                    "schema_version": 1,
+                    "checkpoint_id": checkpoint_id,
+                    "project_id": project_id,
+                    "status": status,
+                    "created_at": created_at,
+                    "object_format": object_format,
+                    "base_commit_sha": state_before["head"],
+                    "base_tree_sha": state_before["base_tree"],
+                    "target_tree_sha": target_tree,
+                    "checkpoint_commit_sha": checkpoint_commit,
+                    "branch": state_before["branch"],
+                    "index_sha256": state_before["index_sha256"],
+                    "file_count": len(prepared),
+                    "byte_count": byte_count,
+                    "files": [
+                        {
+                            "path": item["path"],
+                            "mode": item["mode"],
+                            "blob_sha": item["blob_sha"],
+                            "size": item["size"],
+                            "sha256": item["sha256"],
+                        }
+                        for item in prepared
+                    ],
+                    "metadata_exclusions": [".git"],
+                    "skipped_ignored": skipped_ignored,
+                    "unsupported_paths": unsupported,
+                }
+                manifest_json = json.dumps(manifest, ensure_ascii=True, separators=(",", ":"))
+                manifest_bytes = manifest_json.encode("utf-8")
+                if len(manifest_bytes) > self.config.checkpoint_manifest_max_bytes:
+                    raise AppError(413, "checkpoint_manifest_too_large", "The checkpoint manifest exceeds its configured size limit.")
+                manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+                self._persist(
+                    project_id, checkpoint_id, ref_name, status, created_at, state_before,
+                    target_tree, checkpoint_commit, object_format, prepared, byte_count,
+                    manifest, manifest_json, manifest_sha256,
+                )
+                try:
+                    self.event_hub.publish(
+                        "checkpoint.created",
+                        {"project_id": project_id, "checkpoint_id": checkpoint_id, "status": status},
+                    )
+                except Exception:
+                    # The durable checkpoint row is authoritative; an SSE notification is best effort.
+                    pass
+                return {
+                    "id": checkpoint_id,
+                    "project_id": project_id,
+                    "ref_name": ref_name,
+                    "status": status,
+                    "created_at": created_at,
+                    "base_commit_sha": state_before["head"],
+                    "base_tree_sha": state_before["base_tree"],
+                    "target_tree_sha": target_tree,
+                    "checkpoint_commit_sha": checkpoint_commit,
+                    "object_format": object_format,
+                    "file_count": len(prepared),
+                    "byte_count": byte_count,
+                    "manifest_sha256": manifest_sha256,
+                    "manifest": manifest,
+                    "restore_allowed": False,
+                }
+            except BaseException:
+                if ref_created:
+                    try:
+                        self._run(canonical, ["update-ref", "-d", "--no-deref", ref_name, checkpoint_commit])
+                    except Exception:
+                        pass
+                raise
+            finally:
+                os.close(root_fd)
+
+    def list(self, project_id: str) -> list[dict[str, Any]]:
+        self.projects.require(project_id)
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                """SELECT id, project_id, ref_name, status, created_at, base_commit_sha,
+                          base_tree_sha, target_tree_sha, checkpoint_commit_sha, object_format,
+                          file_count, byte_count, manifest_sha256
+                   FROM checkpoints WHERE project_id = ? ORDER BY created_at DESC, id DESC""",
+                (project_id,),
+            ).fetchall()
+        return [dict(row) | {"restore_allowed": False} for row in rows]
+
+    def get(self, project_id: str, checkpoint_id: str) -> dict[str, Any]:
+        if _ID.fullmatch(checkpoint_id) is None:
+            raise AppError(404, "checkpoint_not_found", "The requested checkpoint was not found.")
+        self.projects.require(project_id)
+        with self.database.connect() as connection:
+            row = connection.execute(
+                """SELECT id, project_id, ref_name, status, created_at, base_commit_sha,
+                          base_tree_sha, target_tree_sha, checkpoint_commit_sha, object_format,
+                          file_count, byte_count, manifest_json, manifest_sha256
+                   FROM checkpoints WHERE project_id = ? AND id = ?""",
+                (project_id, checkpoint_id),
+            ).fetchone()
+        if row is None:
+            raise AppError(404, "checkpoint_not_found", "The requested checkpoint was not found.")
+        expected_ref = f"refs/ai-platform/checkpoints/{project_id}/{checkpoint_id}"
+        if row["ref_name"] != expected_ref:
+            raise AppError(409, "checkpoint_metadata_invalid", "Checkpoint metadata failed its integrity check.")
+        manifest_bytes = row["manifest_json"].encode("utf-8")
+        if hashlib.sha256(manifest_bytes).hexdigest() != row["manifest_sha256"]:
+            raise AppError(409, "checkpoint_manifest_corrupt", "The checkpoint manifest failed its integrity check.")
+        root = Path(self.projects.require(project_id).path)
+        ref_result = self.runner.run(root, ["rev-parse", "--verify", "--quiet", expected_ref])
+        if ref_result.returncode != 0 or _valid_oid(ref_result.stdout, row["object_format"]) != row["checkpoint_commit_sha"]:
+            raise AppError(409, "checkpoint_ref_mismatch", "The checkpoint Git reference no longer matches its stored metadata.")
+        return dict(row) | {
+            "manifest": json.loads(row["manifest_json"]),
+            "manifest_json": None,
+            "restore_allowed": False,
+        }
