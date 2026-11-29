@@ -93,6 +93,9 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             self.assertGreater(started.port, 0)
             socket_path = runtime.api_socket_path()
             self.assertEqual(str(socket_path), started.socket_path)
+            socket_deadline = time.monotonic() + 5
+            while not socket_path.exists() and time.monotonic() < socket_deadline:
+                time.sleep(0.01)
             self.assertTrue(socket_path.exists())
             finished = runtime.wait(timeout=5)
             payload = json.loads(finished.stdout.strip())
@@ -323,7 +326,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             bwrap_executable=self.root / "missing-bwrap",
             systemd_run_executable=self.fake_systemd_run,
         )
-        with self.assertRaisesRegex(OpenCodeRuntimeError, "required Bubblewrap sandbox"):
+        with self.assertRaisesRegex(OpenCodeRuntimeError, "Bubblewrap and systemd-run"):
             runtime.start(self.executable, self.workspace)
         self.assertIsNone(runtime._process)
         runtime.close()

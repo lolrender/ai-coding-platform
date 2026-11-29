@@ -198,15 +198,16 @@ def build_filesystem_sandbox_command(
             raise SandboxUnavailable("The Python interpreter must be contained in its prefix directory.")
         if socket_path != runtime_path / "opencode.sock":
             raise SandboxUnavailable("The API socket must be inside the private runtime directory.")
-        command.extend([
-            "--dir", "/opt",
-            "--dir", "/opt/ai-platform",
-            "--ro-bind", str(bridge_path), "/opt/ai-platform/bridge.py",
-        ])
+        if binary_path.is_relative_to(Path("/usr")):
+            command.extend(["--dir", "/opt", "--dir", "/opt/ai-platform"])
+        command.extend(["--ro-bind", str(bridge_path), "/opt/ai-platform/bridge.py"])
         if prefix_path.is_relative_to(Path("/usr")):
             sandbox_python = str(python_path)
         else:
-            command.extend(["--ro-bind", str(prefix_path), "/opt/ai-platform/python-runtime"])
+            command.extend([
+                "--dir", "/opt/ai-platform/python-runtime",
+                "--ro-bind", str(prefix_path), "/opt/ai-platform/python-runtime",
+            ])
             sandbox_python = str(
                 Path("/opt/ai-platform/python-runtime") / python_path.relative_to(prefix_path)
             )
