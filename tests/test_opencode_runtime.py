@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,6 +68,55 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+
+
+    def test_application_crash_disconnects_guardian_and_kills_server(self) -> None:
+        self._write_executable("import time\ntime.sleep(60)\n")
+        pid_file = self.root / "crash-pids.json"
+        repo_root = Path(__file__).resolve().parents[1]
+        app_source = (
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "from ai_platform.opencode_runtime import OpenCodeRuntime\n"
+            "runtime = OpenCodeRuntime(termination_grace_seconds=0.1)\n"
+            "started = runtime.start(" + repr(str(self.executable)) + ", "
+            + repr(str(self.workspace)) + ")\n"
+            "Path(" + repr(str(pid_file)) + ").write_text(json.dumps({"
+            "'child': started.pid, 'guardian': runtime._process.pid"
+            "}))\n"
+            "os._exit(0)\n"
+        )
+        app_script = self.root / "crashing-app.py"
+        app_script.write_text(app_source, encoding="utf-8")
+        env = os.environ.copy()
+        existing = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = str(repo_root) + (os.pathsep + existing if existing else "")
+        app = subprocess.Popen([sys.executable, str(app_script)], env=env)
+        self.assertEqual(app.wait(timeout=5), 0)
+
+        deadline = time.monotonic() + 5
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(pid_file.exists(), "crashing app did not publish process IDs")
+        pids = json.loads(pid_file.read_text(encoding="utf-8"))
+        child_pid = pids["child"]
+        guardian_pid = pids["guardian"]
+
+        def process_running(pid: int) -> bool:
+            stat_path = Path(f"/proc/{pid}/stat")
+            if not stat_path.exists():
+                return False
+            fields = stat_path.read_text(encoding="utf-8").split()
+            return fields[2] != "Z"
+
+        deadline = time.monotonic() + 5
+        while process_running(child_pid) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(process_running(child_pid), "guardian left OpenCode running after app exit")
+        deadline = time.monotonic() + 5
+        while process_running(guardian_pid) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(process_running(guardian_pid), "guardian did not exit after cleanup")
 
     def test_wait_until_ready_requires_authenticated_healthy_api(self) -> None:
         source = (
@@ -182,9 +233,15 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             runtime.start(self.executable, self.workspace)
             import time
             deadline = time.monotonic() + 5
-            while not child_pid_file.exists() and time.monotonic() < deadline:
+            while (
+                (not child_pid_file.exists() or child_pid_file.stat().st_size == 0)
+                and time.monotonic() < deadline
+            ):
                 time.sleep(0.01)
-            self.assertTrue(child_pid_file.exists(), "child process did not start")
+            self.assertTrue(
+                child_pid_file.exists() and child_pid_file.stat().st_size > 0,
+                "child process did not publish its PID",
+            )
             child_pid = int(child_pid_file.read_text(encoding="utf-8"))
             stopped = runtime.stop()
             self.assertFalse(stopped.running)
