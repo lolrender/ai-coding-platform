@@ -197,7 +197,11 @@ class CheckpointRestoreService:
                 if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
                     os.close(fd)
                     return None, chain, "unsafe_parent"
-                next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                try:
+                    next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                except OSError as exc:
+                    os.close(fd)
+                    raise AppError(409, "restore_path_unsafe", "A parent directory changed during safe access.") from exc
                 opened = os.fstat(next_fd)
                 if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                     os.close(next_fd)
@@ -242,7 +246,10 @@ class CheckpointRestoreService:
                 return ({"kind": "unsupported", "reason": "unsafe_file_metadata", "identity": _state_identity(before_path), "parents": parents}, None)
             if before_path.st_size > self.config.workspace_max_bytes:
                 return ({"kind": "unsupported", "reason": "file_too_large", "identity": _state_identity(before_path), "parents": parents}, None)
-            file_fd = os.open(name, _FILE_FLAGS, dir_fd=parent_fd)
+            try:
+                file_fd = os.open(name, _FILE_FLAGS, dir_fd=parent_fd)
+            except OSError as exc:
+                raise AppError(409, "restore_path_changed", "An affected file changed before it could be opened.", {"path": path}) from exc
             try:
                 before_fd = os.fstat(file_fd)
                 if _state_identity(before_fd) != _state_identity(before_path):
@@ -272,7 +279,10 @@ class CheckpointRestoreService:
                 after_fd = os.fstat(file_fd)
                 if _state_identity(after_fd) != _state_identity(before_fd) or total != before_fd.st_size:
                     raise AppError(409, "restore_path_changed", "An affected file changed while it was being inspected.", {"path": path})
-                after_path = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                try:
+                    after_path = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                except OSError as exc:
+                    raise AppError(409, "restore_path_changed", "An affected file disappeared or changed during inspection.", {"path": path}) from exc
                 if _state_identity(after_path) != _state_identity(before_fd):
                     raise AppError(409, "restore_path_changed", "An affected file was replaced while it was being inspected.", {"path": path})
                 state = {
@@ -505,9 +515,18 @@ class CheckpointRestoreService:
                     "paths": path_rows,
                 }
                 with self.database.connect() as connection:
+                    now = time.time()
                     connection.execute(
                         "UPDATE checkpoint_restore_previews SET state = 'expired' WHERE state = 'pending' AND expires_at <= ?",
-                        (time.time(),),
+                        (now,),
+                    )
+                    connection.execute(
+                        "UPDATE checkpoint_restore_previews SET state = 'failed' WHERE state = 'executing' AND expires_at <= ?",
+                        (now,),
+                    )
+                    connection.execute(
+                        "DELETE FROM checkpoint_restore_previews WHERE state IN ('consumed', 'failed', 'expired') AND expires_at < ?",
+                        (now - 86400,),
                     )
                     connection.execute(
                         """INSERT INTO checkpoint_restore_previews (
