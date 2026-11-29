@@ -177,6 +177,55 @@ class CheckpointApiTests(unittest.TestCase):
             "--others", "--ignored", "--exclude-standard", "-z"
         )))
 
+    def test_ignored_directories_are_pruned_before_recursion(self) -> None:
+        ignore_file = self.root / ".gitignore"
+        ignore_file.write_text(ignore_file.read_text(encoding="utf-8") + "ignored-dir/\\n", encoding="utf-8")
+        ignored_root = self.root / "ignored-dir"
+        nested = ignored_root / "nested" / "deep"
+        nested.mkdir(parents=True)
+        for index in range(5):
+            (nested / f"file-{index}.txt").write_text("ignored", encoding="utf-8")
+
+        service = self.harness.server.checkpoints
+        original_open = service._open_directory
+        opened_paths: list[tuple[bytes, ...]] = []
+
+        def record_directory(root_fd, parts, signatures):
+            opened_paths.append(parts)
+            return original_open(root_fd, parts, signatures)
+
+        with patch.object(service, "_open_directory", side_effect=record_directory):
+            response = self.harness.request("POST", self.collection_url, body={})
+
+        self.assertEqual(response.status, 201, response.text)
+        manifest = response.json()["manifest"]
+        self.assertIn("ignored-dir/", manifest["skipped_ignored"])
+        self.assertFalse(any(item["path"].startswith("ignored-dir/") for item in manifest["files"]))
+        self.assertNotIn((b"ignored-dir",), opened_paths)
+
+    def test_tracked_files_inside_ignored_directory_are_still_snapshotted(self) -> None:
+        ignore_file = self.root / ".gitignore"
+        ignore_file.write_text(ignore_file.read_text(encoding="utf-8") + "tracked-ignored/\\n", encoding="utf-8")
+        tracked_directory = self.root / "tracked-ignored"
+        tracked_directory.mkdir()
+        tracked = tracked_directory / "keep.txt"
+        tracked.write_bytes(b"tracked despite ignore rule")
+        ignored = tracked_directory / "skip.txt"
+        ignored.write_bytes(b"ignored untracked sibling")
+        self.git("add", "-f", "--", "tracked-ignored/keep.txt")
+
+        response = self.harness.request("POST", self.collection_url, body={})
+
+        self.assertEqual(response.status, 201, response.text)
+        checkpoint_commit = response.json()["checkpoint_commit_sha"]
+        self.assertEqual(
+            self.git("show", f"{checkpoint_commit}:tracked-ignored/keep.txt"),
+            b"tracked despite ignore rule",
+        )
+        with self.assertRaises(AssertionError):
+            self.git("cat-file", "-e", f"{checkpoint_commit}:tracked-ignored/skip.txt")
+        self.assertIn("tracked-ignored/skip.txt", response.json()["manifest"]["skipped_ignored"])
+
     def test_checkpoint_root_open_rejects_symlinked_ancestor(self) -> None:
         base = Path(self.harness.temp_dir.name) / "root-open-test"
         actual_parent = base / "actual"
