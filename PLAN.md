@@ -261,7 +261,7 @@ Implications:
 1. **Backend:** Python 3.14 standard library only.
 2. **Frontend:** Vanilla HTML/CSS/ES modules, no build step.
 3. **Editor:** Vendored, pinned CodeMirror 5 browser asset with license notice; not a Python runtime dependency.
-4. **Terminal:** Vendored, pinned xterm.js browser asset with license notice plus a Python PTY backend; not a Python runtime dependency.
+4. **Terminal:** Optional, collapsible, lazily loaded xterm.js browser panel with a Python PTY backend; not a Python runtime dependency. Normal workflows must not require terminal interaction.
 5. **Database:** SQLite in WAL mode.
 6. **Transport:** HTTP JSON plus Server-Sent Events; terminal input over POST.
 7. **First usable release engine:** OpenCode 1.19.4 only.
