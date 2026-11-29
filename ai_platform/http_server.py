@@ -30,6 +30,7 @@ from .sse import event_stream
 from . import git_service
 from .workspaces import WorkspaceService
 from .checkpoints import CheckpointService
+from .checkpoint_restore import CheckpointRestoreService
 
 PROJECT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})(?:/(files|file|open))?$")
 FILE_STAT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/file/stat$")
@@ -37,6 +38,8 @@ GIT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/git/(status|log|diff)$")
 PROJECT_TASKS_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/tasks$")
 CHECKPOINTS_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/checkpoints$")
 CHECKPOINT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/checkpoints/([0-9a-f]{32})$")
+CHECKPOINT_RESTORE_PREVIEW_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/checkpoints/([0-9a-f]{32})/restore-preview$")
+CHECKPOINT_RESTORE_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/checkpoints/([0-9a-f]{32})/restore$")
 WORKSPACE_CREATE_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces$")
 WORKSPACE_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})$")
 WORKSPACE_REVIEW_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})/review$")
@@ -88,6 +91,7 @@ class PlatformHTTPServer(ThreadingHTTPServer):
         tasks: TaskStore,
         workspaces: WorkspaceService,
         checkpoints: CheckpointService,
+        checkpoint_restore: CheckpointRestoreService,
         lock_fd: int,
     ) -> None:
         self.config = config
@@ -99,6 +103,7 @@ class PlatformHTTPServer(ThreadingHTTPServer):
         self.tasks = tasks
         self.workspaces = workspaces
         self.checkpoints = checkpoints
+        self.checkpoint_restore = checkpoint_restore
         self._lock_fd = lock_fd
         self._stop_lock = threading.Lock()
         self._serve_started = threading.Event()
@@ -356,6 +361,43 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(201, self.server.checkpoints.create(project_id))
                 return
             raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
+
+        checkpoint_restore_preview = CHECKPOINT_RESTORE_PREVIEW_ROUTE.match(path)
+        if checkpoint_restore_preview:
+            if method != "POST":
+                raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
+            self._require_origin()
+            self._require_auth()
+            self._require_csrf()
+            self._reject_unknown_query(set())
+            payload = self._read_json()
+            if set(payload) != {"selected_paths", "overwrite_conflicts"}:
+                raise AppError(400, "invalid_restore_preview", "The preview body must contain selected_paths and overwrite_conflicts.")
+            project_id, checkpoint_id = checkpoint_restore_preview.groups()
+            preview = self.server.checkpoint_restore.preview(
+                project_id, checkpoint_id, payload["selected_paths"], payload["overwrite_conflicts"]
+            )
+            self._send_json(200, preview)
+            return
+
+        checkpoint_restore = CHECKPOINT_RESTORE_ROUTE.match(path)
+        if checkpoint_restore:
+            if method != "POST":
+                raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
+            self._require_origin()
+            self._require_auth()
+            self._require_csrf()
+            self._reject_unknown_query(set())
+            payload = self._read_json()
+            if set(payload) != {"preview_token", "confirm", "overwrite_conflicts"}:
+                raise AppError(400, "invalid_restore", "The restore body must contain preview_token, confirm, and overwrite_conflicts.")
+            project_id, checkpoint_id = checkpoint_restore.groups()
+            result = self.server.checkpoint_restore.execute(
+                project_id, checkpoint_id,
+                payload["preview_token"], payload["confirm"], payload["overwrite_conflicts"],
+            )
+            self._send_json(200, result)
+            return
 
         checkpoint_route = CHECKPOINT_ROUTE.match(path)
         if checkpoint_route:
@@ -1018,6 +1060,7 @@ def create_server(config: Config) -> PlatformHTTPServer:
             max_files=config.workspace_max_files,
         )
         checkpoints = CheckpointService(projects, database, config, event_hub)
+        checkpoint_restore = CheckpointRestoreService(projects, database, config, checkpoints)
         return PlatformHTTPServer(
             (config.HOST, config.port),
             config,
@@ -1029,6 +1072,7 @@ def create_server(config: Config) -> PlatformHTTPServer:
             tasks,
             workspaces,
             checkpoints,
+            checkpoint_restore,
             lock_fd,
         )
     except BaseException:
