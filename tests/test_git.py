@@ -712,6 +712,21 @@ class TestGitBasic(BaseGitTest):
                 self.assertEqual(res.get("mode"), "worktree")
 
 
+    def test_status_preserves_git_timeout_error_code(self):
+        runner = git_service.GitRunner(self.cfg)
+        timeout_error = AppError(500, "git_timeout", "Synthetic timeout.")
+
+        with patch(
+            "ai_platform.git_service.classify_repo",
+            return_value={"available": True, "unborn": False},
+        ), patch.object(runner, "run", side_effect=timeout_error):
+            with self.assertRaises(AppError) as caught:
+                git_service.get_status(runner, Path(self.temp_dir), self.cfg)
+
+        self.assertEqual(caught.exception.status, 500)
+        self.assertEqual(caught.exception.code, "git_timeout")
+
+
 class TestGitHttpIntegration(BaseGitTest):
     def _register(self, harness: ServerHarness, repo: TempGitRepo) -> str:
         harness.login()
