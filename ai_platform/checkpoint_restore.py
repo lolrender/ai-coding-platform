@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import difflib
+import errno
 import hashlib
 import json
 import os
@@ -63,10 +64,10 @@ class CheckpointRestoreService:
         self.checkpoints = checkpoints
         self.runner = checkpoints.runner
         self._locks: dict[str, threading.Lock] = {}
+        self._registry_lock = threading.Lock()
 
     def _lock_for(self, project_id: str) -> threading.Lock:
-        # Keep the registry bounded to projects that are currently active.
-        with threading.Lock():
+        with self._registry_lock:
             lock = self._locks.get(project_id)
             if lock is None:
                 lock = threading.Lock()
@@ -169,8 +170,10 @@ class CheckpointRestoreService:
                 try:
                     info = os.stat(part, dir_fd=fd, follow_symlinks=False)
                 except FileNotFoundError:
+                    os.close(fd)
                     return None, chain, "missing_parent"
-                if not stat.S_ISDIR(info.st_mode):
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                    os.close(fd)
                     return None, chain, "unsafe_parent"
                 next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
                 opened = os.fstat(next_fd)
@@ -226,7 +229,7 @@ class CheckpointRestoreService:
                     if os.listxattr(file_fd):
                         return ({"kind": "unsupported", "reason": "extended_attributes", "identity": _state_identity(before_fd), "parents": parents}, None)
                 except OSError as exc:
-                    if exc.errno not in (getattr(os, "ENOTSUP", 95), getattr(os, "EOPNOTSUPP", 95), getattr(os, "ENOSYS", 38)):
+                    if exc.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
                         raise AppError(409, "restore_path_unsafe", "File metadata could not be inspected safely.", {"path": path}) from exc
                 digest = hashlib.sha256()
                 git_digest = hashlib.new(object_format)
@@ -374,6 +377,8 @@ class CheckpointRestoreService:
                         continue
                     current, current_data = self._capture_path(root_fd, path, object_format, include_data=True)
                     path_fingerprints[path] = current
+                    if current.get("kind") == "absent":
+                        current_data = b""
                     if current.get("kind") != "file" and current.get("kind") != "absent":
                         path_rows.append({
                             "path": path, "action": "unsupported", "status": "not_restorable",
@@ -398,6 +403,16 @@ class CheckpointRestoreService:
                     if not worktree_matches_base and not worktree_matches_target:
                         reasons.append("untracked_collision" if base is None else "unstaged")
                     if target is not None:
+                        target_size = int(self._git(root, ["cat-file", "-s", target["oid"]], max_bytes=64).strip())
+                        if target_size > self.config.restore_max_file_bytes:
+                            path_rows.append({
+                                "path": path, "action": "unsupported", "status": "not_restorable",
+                                "reason": "checkpoint_file_too_large", "conflict": bool(reasons),
+                                "conflict_reasons": reasons, "base": base, "target": target,
+                                "current": {"mode": current.get("mode"), "sha256": current.get("sha256"), "size": current.get("size")},
+                                "diff": None,
+                            })
+                            continue
                         target_data = self._blob(root, target["oid"])
                         total_target_bytes += len(target_data)
                     else:
@@ -425,7 +440,7 @@ class CheckpointRestoreService:
                         if diff_bytes > self.config.max_diff_bytes:
                             raise AppError(413, "restore_preview_too_large", "The complete restore preview exceeds the review limit; no truncated preview was created.")
                     conflict = bool(reasons)
-                    status = "already_target" if worktree_matches_target and not conflict else ("conflict" if conflict else "clean")
+                    status = "already_target" if worktree_matches_target else ("conflict" if conflict else "clean")
                     action = "delete" if target is None else ("write" if not worktree_matches_target else "none")
                     path_rows.append({
                         "path": path, "action": action, "status": status,
@@ -600,10 +615,6 @@ class CheckpointRestoreService:
                 if row["state"] != "pending":
                     raise AppError(409, "restore_preview_used", "This restore preview has already been used or invalidated.")
                 if row["expires_at"] <= time.time():
-                    connection.execute(
-                        "UPDATE checkpoint_restore_previews SET state = 'expired' WHERE id = ?",
-                        (row["id"],),
-                    )
                     raise AppError(409, "restore_preview_expired", "The restore preview expired; create a new preview.")
                 payload = json.loads(row["payload_json"])
                 if approved != payload["overwrite_conflicts"]:
