@@ -27,11 +27,16 @@ class StaticAndHealthTests(unittest.TestCase):
             self.assertEqual(index.status, 200)
             self.assertIn("text/html", index.headers["content-type"])
             self.assertIn("/app.js", index.text)
+            self.assertIn("/styles/task-panel.css", index.text)
+            self.assertIn('id="task-panel"', index.text)
+            self.assertIn('id="task-create-form"', index.text)
             self.assertNotIn("onclick=", index.text)
             self.assertNotIn("<style", index.text)
             for path, content_type in (
                 ("/app.js", "text/javascript"),
                 ("/api.js", "text/javascript"),
+                ("/task-panel.js", "text/javascript"),
+                ("/styles/task-panel.css", "text/css"),
                 ("/styles/base.css", "text/css"),
                 ("/styles/layout.css", "text/css"),
                 ("/styles/theme-dark.css", "text/css"),
@@ -40,6 +45,8 @@ class StaticAndHealthTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertIn(content_type, response.headers["content-type"])
                 self.assertIn("content-security-policy", response.headers)
+            self.assertIn("function createIdempotencyKey()", harness.request("GET", "/task-panel.js").text)
+            self.assertIn("task-panel", harness.request("GET", "/styles/task-panel.css").text)
             self.assertEqual(harness.request("GET", "/missing.txt").status, 404)
             self.assertEqual(harness.request("GET", "/%2e%2e/PLAN.md").status, 404)
             for path, content_type in (

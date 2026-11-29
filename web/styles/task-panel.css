@@ -1,0 +1,223 @@
+.task-sidebar {
+  min-height: 7rem;
+  padding-bottom: 0.35rem;
+}
+
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  max-height: 13rem;
+  overflow-y: auto;
+}
+
+.task-list-button {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.45rem 0.55rem;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+
+.task-list-button:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+.task-list-button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.task-list-title {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-list-status {
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  text-transform: capitalize;
+}
+
+.task-create-form,
+.task-note-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.task-create-form textarea,
+.task-note-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 0.55rem 0.65rem;
+  color: var(--text);
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  resize: vertical;
+}
+
+.task-create-form textarea:focus,
+.task-note-form textarea:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.task-panel {
+  flex: 1;
+  min-height: 0;
+  padding: 1.2rem;
+  overflow-y: auto;
+}
+
+.task-panel-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.task-panel-toolbar h3 {
+  overflow-wrap: anywhere;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.task-eyebrow {
+  margin-bottom: 0.25rem;
+  color: var(--accent);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.task-execution-note {
+  margin-bottom: 1.2rem;
+  padding: 0.85rem 1rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius-sm);
+}
+
+.task-execution-note strong {
+  display: block;
+  margin-bottom: 0.2rem;
+  color: var(--warn-text);
+  font-size: 0.8rem;
+}
+
+.task-execution-note p {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.task-detail-section {
+  min-width: 0;
+  padding: 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.task-detail-section h4 {
+  margin-bottom: 0.65rem;
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.task-request {
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+  margin: 0.85rem 0;
+}
+
+.task-record-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.task-record-item {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.task-record-item:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.task-record-heading {
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  text-transform: capitalize;
+}
+
+.task-record-meta {
+  color: var(--faint);
+  font-size: 0.68rem;
+}
+
+.task-record-content {
+  max-height: 8rem;
+  overflow: auto;
+  color: var(--muted);
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-record-empty {
+  color: var(--faint);
+  font-size: 0.78rem;
+}
+
+.task-note-form {
+  margin: 0.85rem 0;
+  padding: 0.9rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+@media (max-width: 820px) {
+  .task-panel {
+    padding: 0.8rem;
+  }
+
+  .task-detail-grid {
+    grid-template-columns: 1fr;
+  }
+}

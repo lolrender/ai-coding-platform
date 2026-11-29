@@ -1,4 +1,5 @@
 import { ApiError, request } from "./api.js";
+import { initTaskPanel } from "./task-panel.js";
 
 const el = {
   loginView: document.querySelector("#login-view"),
@@ -38,6 +39,7 @@ const el = {
   conflictReload: document.querySelector("#conflict-reload"),
   conflictOverwrite: document.querySelector("#conflict-overwrite"),
   conflictCancel: document.querySelector("#conflict-cancel"),
+  welcomePanel: document.querySelector("#welcome-panel"),
 };
 
 const state = {
@@ -64,6 +66,29 @@ const state = {
   pollToken: 0,
   lastNotifiedStatSha: null,
 };
+
+const taskPanel = initTaskPanel({
+  api,
+  showError,
+  onActivate: () => {
+    if (state.dirty && !window.confirm("You have unsaved changes. Discard them and open this task?")) {
+      return false;
+    }
+    resetViewer();
+    el.welcomePanel.hidden = true;
+    el.viewerProject.textContent = state.selectedProject ? state.selectedProject.name : "No project selected";
+    return true;
+  },
+  setViewerHeader: (title, meta) => {
+    el.viewerTitle.textContent = title;
+    el.viewerMeta.textContent = meta;
+  },
+  onClose: () => {
+    el.welcomePanel.hidden = false;
+    el.viewerTitle.textContent = "Choose a file";
+    el.viewerMeta.textContent = "";
+  },
+});
 
 function setStatus(text, kind) {
   el.connectionStatus.textContent = text;
@@ -184,8 +209,8 @@ function formatSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
-async function api(method, path, body) {
-  const headers = {};
+async function api(method, path, body, extraHeaders = {}) {
+  const headers = { ...extraHeaders };
   if (state.csrf) {
     headers["X-CSRF-Token"] = state.csrf;
   }
@@ -219,6 +244,7 @@ function showLogin(message) {
   state.lastStat = null;
   state.lastNotifiedStatSha = null;
   state.pollToken += 1;
+  taskPanel.reset();
   hideConflict();
   if (typeof updateDirtyState === "function") updateDirtyState();
   el.appView.hidden = true;
@@ -325,6 +351,7 @@ async function loadProjects() {
 
 async function selectProject(project, markOpened) {
   hideError();
+  taskPanel.closeView();
   state.selectedProject = project;
   state.currentDir = "";
   state.currentFile = null;
@@ -346,9 +373,11 @@ async function selectProject(project, markOpened) {
     }
   }
   await loadDirectory("");
+  await taskPanel.setProject(state.selectedProject);
 }
 
 async function loadDirectory(path) {
+  taskPanel.closeView();
   if (!state.selectedProject) {
     return;
   }
@@ -477,6 +506,7 @@ async function openFile(path) {
     if (state.dirty && !window.confirm("You have unsaved changes. Discard them and open another file?")) {
       return;
     }
+    taskPanel.closeView();
     state.pollToken += 1;
     const token = state.pollToken;
     initEditor();
@@ -570,6 +600,7 @@ function resetViewer() {
 }
 
 function clearSelection() {
+  taskPanel.reset();
   state.selectedProject = null;
   state.currentDir = "";
   state.currentFile = null;
@@ -704,6 +735,15 @@ function connectEvents() {
     }
     scheduleProjectRefresh();
   });
+  for (const eventName of [
+    "task.created", "task.status_changed", "task.context_added",
+    "run.created", "run.status_changed", "run.recovery_required",
+    "approval.requested", "approval.decided",
+    "agent.plan", "agent.text", "agent.status", "agent.tool_activity",
+    "agent.completed", "agent.error", "agent.session_lost",
+  ]) {
+    source.addEventListener(eventName, () => taskPanel.handleEvent());
+  }
   source.addEventListener("events.gap", () => {
     void refreshAll();
   });
@@ -741,11 +781,15 @@ async function refreshAll() {
   try {
     await loadProjects();
     if (state.selectedProject) {
+      const taskViewOpen = taskPanel.isViewing();
       const file = state.currentFile;
-      await loadDirectory(state.currentDir);
-      if (file) {
-        await openFile(file);
+      if (!taskViewOpen) {
+        await loadDirectory(state.currentDir);
+        if (file) {
+          await openFile(file);
+        }
       }
+      await taskPanel.refresh();
     }
   } catch (error) {
     showError(error);
