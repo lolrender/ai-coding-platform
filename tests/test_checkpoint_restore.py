@@ -740,3 +740,31 @@ class CheckpointRestoreApiTests(unittest.TestCase):
             result.json()["pre_restore_checkpoint_id"],
         )
         self.assertTrue(operations[0]["recovery_checkpoint_available"])
+
+
+    def test_project_root_replacement_during_last_write_requires_recovery(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        service = self.harness.server.checkpoint_restore
+        real_apply = service._apply_one
+
+        def replace_root_after_write(*args, **kwargs):
+            result = real_apply(*args, **kwargs)
+            moved = self.root.with_name("restore-project-after-write")
+            self.root.rename(moved)
+            shutil.copytree(moved, self.root)
+            return result
+
+        with patch.object(service, "_apply_one", side_effect=replace_root_after_write):
+            response = self.execute(preview.json())
+
+        self.assertEqual(response.status, 500, response.text)
+        error = response.json()["error"]
+        self.assertEqual(error["code"], "restore_recovery_required")
+        recovery_id = error["details"]["pre_restore_checkpoint_id"]
+        self.assertTrue(recovery_id)
+        self.assertEqual(
+            self.harness.server.checkpoints.get(self.project["id"], recovery_id)["status"],
+            "complete",
+        )
