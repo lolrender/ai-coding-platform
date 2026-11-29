@@ -233,7 +233,7 @@ class OpenCodeHTTPClient:
         return self._array(self._json("GET", self._session_path(session_id, "/diff")), "session diff")
 
     def abort(self, session_id: str) -> bool:
-        result = self._json("POST", self._session_path(session_id, "/abort"), body={}, allow_empty=True)
+        result = self._json("POST", self._session_path(session_id, "/abort"), allow_empty=True)
         if result is None:
             return True
         if not isinstance(result, bool):
