@@ -50,6 +50,19 @@ This is a hard M3 gate:
 
 OpenCode's Terms of Use (effective 2026-11-25) cover its website, inference product, and hosted software; the terms state that open-source software users run themselves is governed by its own license. The terms also state that third-party model providers' retention policies apply to content sent to those models. For this local-server integration, do not assume OpenCode hosted-service terms grant rights to use any separate model provider. This repository does not claim that a provider account, subscription, or OAuth flow is approved for automated use. Before a live smoke test, record the selected provider, authentication mode, applicable provider terms, eligibility requirements, and data-handling constraints. If a provider requires a minimum age or guardian consent, those requirements must be met; do not bypass them. Do not copy credentials into the platform database or task/event logs.
 
+## Recorded target-host isolation preflight
+
+The recorded Arch Linux Chromebook preflight (2026-11-25) found:
+
+- bubblewrap 0.13.1 and unshare are installed; unprivileged user namespaces are enabled.
+- bubblewrap user, PID, mount, IPC, UTS, and cgroup namespace smoke tests succeeded.
+- Landlock ABI 11 worked unprivileged.
+- cgroup v2 exists, but the user cgroup mount is not writable/delegated; aggregate cgroup resource limits are not currently available.
+- bubblewrap network namespace isolation with --unshare-net failed in the tested seccomp context. Network isolation is therefore unverified and must be treated as unavailable.
+- No successful installation or test of Docker, Podman, Firejail, slirp4netns, or pasta is recorded.
+
+A bubblewrap plus Landlock design is a candidate for filesystem and process containment, but it is not a complete sandbox yet. The current Git process supervisor's user/PID namespace checks do not prove that an OpenCode agent is isolated. Network/listener containment, child-process cleanup, credential separation, and aggregate resource limits remain open gates.
+
 ## Go / no-go
 
 | Area | Finding | Status |
