@@ -4,7 +4,7 @@
 **Repository:** `lolrender/ai-coding-platform` (private GitHub repository)  
 **Target:** Local-first, lightweight, dark-themed web platform for AI-assisted coding  
 **Primary hardware:** Arch Linux XFCE Chromebook, Intel Celeron N4020, approximately 4 GB RAM  
-**Last verified application-code commit:** `48df14f92e49e2a7edb2d3ded3b90a522520ce88`
+**Last verified application-code commit:** `1223975ac8cf8d02f238fd2d5b257a749a7c2e14`
 
 ### Current delivery snapshot (2026-11-29)
 
@@ -13,7 +13,9 @@
 - **M2.4B — Workspace HTTP lifecycle:** implemented. The authenticated API exposes per-run workspace creation, inspection, review, selected apply, recovery inspection/finalization, and discard. Filesystem and recovery safeguards remain in `WorkspaceService`.
 - **M2.5 — Task planning/history UI:** implemented. The UI can create task records, append context/progress notes, and inspect activity, run records, and approval history. The UI does not create run records or launch provider processes.
 - **M2.6A/B and M2.7 — Git checkpoints and guarded restore:** implementation is merged. Checkpoint creation, immutable storage, preview-bound delta restore, explicit per-path conflict approval, mandatory verified recovery checkpoints, and interrupted-restore reporting are available. The final Python 3.14 CI run passed all 423 tests. Manual acceptance on the target Chromebook remains to be performed.
-- **M3–M7:** not started. OpenCode/provider execution, PTY terminal, additional providers, and failover remain gated. Real provider execution is currently **NO-GO** until its isolation and process-safety requirements pass.
+- **M3 — OpenCode protocol foundation:** M3.1 and M3.2 are implemented and merged. The repository now has a loopback-only HTTP/SSE client, health/version checks, session operations, agent permission inspection, registered tool-ID discovery, per-prompt allow/deny maps, MCP connection checks, and fixture coverage. This is protocol groundwork only; it does not launch OpenCode or submit live prompts.
+- **M3 remaining:** process manager, isolated runtime/config generation, remote HTTP MCP tool server, event normalization, session adapter, task/run integration, reconnect/cancellation handling, and independent isolation verification. Real provider execution remains **NO-GO** until those security gates pass.
+- **M4–M7:** not started. PTY terminal, additional providers, and cross-engine failover remain later milestones.
 
 The GitHub Actions workflow checks Python 3.14 compilation, browser-module syntax, and the full standard-library unittest suite. `AGENTS.md` is the concise, current guide for coding-agent sessions; this plan remains the formal milestone and safety contract.
 
@@ -107,25 +109,18 @@ The first usable release is deliberately limited to one local user, one active a
 - `agy`
 - `gemini`
 
-### Installed coding CLIs
+### Local engine and authentication constraints
 
-- Codex 0.163.0 at `/home/jaden/.local/bin/codex`
-- Claude Code 2.1.303 at `/home/jaden/.local/bin/claude`
-- OpenCode 1.19.4 at `/home/jaden/.opencode/bin/opencode`
-
-### Verified authentication status
-
-- Codex: signed in through ChatGPT
-- OpenCode: GitHub Copilot OAuth credentials present
-- Claude Code: not logged in
-- Antigravity and Gemini CLI: not installed
+- OpenCode v1.19.4 is installed locally. Runtime code must resolve the executable from an explicit setting or the user's PATH and verify its version before use.
+- Do not hard-code per-user executable paths or record provider-authentication status in tracked documentation.
+- Provider authentication remains user-managed. Before any live use, verify the selected provider's applicable terms and eligibility requirements. Never inspect, copy, or log credential contents.
+- Other coding engines remain outside the first-release scope until their own verification milestones pass.
 
 No prompts were sent and no credential files were inspected during research.
 
 ### Hardware constraints
 
 - 3.7 GiB total memory
-- Approximately 938 MiB available at inspection time
 - 1 GiB swap
 - Intel Celeron N4020
 - Design target: idle server should stay well under 120 MB, with at most one active coding engine and one active terminal workload at a time
@@ -162,11 +157,11 @@ Verified from official documentation:
 
 Implications:
 
-- OpenCode is the only engine in scope for the first usable release; it is installed, authenticated, and exposes a purpose-built local server API.
+- OpenCode is the only engine in scope for the first usable release; its local server API is the pinned integration target. Provider authentication availability is not assumed.
 - The platform can use OpenCode's server instead of driving its TUI.
 - Permission prompts and diffs can be integrated without scraping.
 - A version check and adapter capability detection are required before using endpoints.
-- Before implementation, recheck the installed version's official docs and usage terms; support is claimed only after M3 acceptance.
+- Before any live smoke test, recheck the exact installed version's official docs, protocol behavior, provider terms, and eligibility requirements; support is claimed only after M3 acceptance.
 
 ### 4.2 Codex app-server
 
@@ -1355,7 +1350,16 @@ Acceptance:
 
 ### M3 — OpenCode vertical slice
 
-Deliverables:
+**Status:** In progress. M3.1 (loopback HTTP/SSE client) and M3.2 (capability and tool discovery) are merged; neither enables process launch or live provider execution.
+
+Completed foundations:
+
+- Bounded loopback HTTP/SSE client with Basic authentication, health/version checks, session operations, and fixture tests
+- Agent permission inspection with a required final wildcard-deny rule
+- Registered tool-ID discovery and explicit per-prompt tool permission maps
+- MCP connection-state verification and v1 permission-reply contract
+
+Remaining deliverables:
 
 - OpenCode process manager
 - Version and auth detection
@@ -1937,8 +1941,8 @@ After the first release, and only after the relevant verification gate:
 
 The user explicitly authorized implementation and direct repository changes in the current project conversation on **November 28, 2026**. This supersedes the original pre-implementation approval requirement above the plan's history. It does not waive milestone acceptance, regression tests, or the security requirements in this document and the M2 safety addenda.
 
-**Next formal milestone:** Finish M2's missing Git checkpoint and guarded-restore acceptance only if the requirements in `M2-IMPLEMENTATION-PLAN.md` §12 and `M2-SAFETY-ADDENDUM.md` can be enforced and tested. The project must retain read-only Git behavior and explicitly report a blocker rather than weaken the design if any requirement cannot be proven. Do not mark M2 complete while checkpoint/restore remains absent.
+**Next formal increment:** M3.3 — OpenCode event normalization and adapter contract tests. M2.6A/B and M2.7 are merged; the full Python 3.14 suite has passed, while manual acceptance on the target Chromebook remains pending.
 
-**M3 remains locked** until M2 acceptance passes. Real provider execution additionally remains **NO-GO** until process isolation, listener/network containment, credential handling, cancellation, and resource controls are implemented and independently tested. Provider support must not be claimed without current official-documentation, protocol, terms, authentication, and live-smoke verification for the selected version and mode.
+M3.1 and M3.2 protocol foundations are merged. Real provider execution remains **NO-GO** until process isolation, listener/network containment, credential separation, cancellation, and resource controls are implemented and independently tested. Provider support must not be claimed without current official-documentation, protocol, terms, eligibility, authentication, and live-smoke verification for the selected version and mode.
 
 Each milestone must be implemented on its own branch, reviewed against its contracts, tested on CI, and merged only when its acceptance criteria pass. Preserve existing user data and work; do not use force pushes or destructive cleanup. Keep generated audit/report clutter out of the repository.
