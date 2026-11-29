@@ -4,7 +4,7 @@
 **Repository:** `lolrender/ai-coding-platform` (private GitHub repository)  
 **Target:** Local-first, lightweight, dark-themed web platform for AI-assisted coding  
 **Primary hardware:** Arch Linux XFCE Chromebook, Intel Celeron N4020, approximately 4 GB RAM  
-**Latest merged application-code commit:** `5d91bbba0141b1d7cee347b70806e9af1aa9e365`
+**Latest merged application-code commit:** `ec42a2186b3732021f7fc1ba9a569bf78cc07261`
 
 ### Current delivery snapshot (2026-11-29)
 
@@ -16,7 +16,8 @@
 - **M3 — OpenCode protocol foundation:** M3.1–M3.3 are implemented and merged. The repository has a loopback-only HTTP/SSE client, health/version checks, session operations, agent permission inspection, registered tool-ID discovery, explicit per-prompt tool maps, MCP connection checks, and bounded event normalization with fixture coverage.
 - **M3.4A–D and M3.5 session-adapter foundation:** supervised OpenCode lifecycle, independent crash guardian, Bubblewrap filesystem and network isolation, private Unix-socket API bridge, credential-free child environment, mandatory systemd cgroup resource limits, inherited rlimits, guardian wall-clock limit, and a pinned provider-neutral session adapter are merged. Outbound network is deliberately blocked; a separately reviewed provider egress/credential broker is required before live provider use.
 - **Completed:** M3.5A — connect one-time provider permission decisions to the session adapter. The adapter accepts only session-bound, one-time approval or rejection replies.
-- **Current increment:** M3.5B-1 — make provider-session attachment and the run's starting-to-planning transition one atomic database operation. Task/run worker orchestration, browser controls, reconnect/cancellation handling, and the remote HTTP MCP tool server remain. Real provider execution remains **NO-GO**.
+- **Completed:** M3.5B-1 — make provider-session attachment and the run's starting-to-planning transition one atomic database operation.
+- **Current increment:** M3.5B-2 — add a session-bound MCP Streamable HTTP server over a private Unix socket, exposing only read-only workspace listing and UTF-8 file reading. The reverse in-sandbox bridge, OpenCode runtime configuration, task/run worker orchestration, browser controls, and reconnect/cancellation handling remain. The MCP server is not yet connected to OpenCode; real provider execution remains **NO-GO**.
 - **M4–M7:** not started. PTY terminal, additional providers, and cross-engine failover remain later milestones.
 
 The GitHub Actions workflow checks Python 3.14 compilation, browser-module syntax, and the full standard-library unittest suite. `AGENTS.md` is the concise, current guide for coding-agent sessions; this plan remains the formal milestone and safety contract.
