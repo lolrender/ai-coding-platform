@@ -226,7 +226,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         stale = self.execute(preview.json())
         self.assertEqual(stale.status, 409)
         self.assertEqual(stale.json()["error"]["code"], "restore_preview_stale")
-        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\n")
 
     def test_branch_change_invalidates_preview(self) -> None:
         self.reset_worktree_to_base()
@@ -237,7 +237,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         stale = self.execute(preview.json())
         self.assertEqual(stale.status, 409)
         self.assertEqual(stale.json()["error"]["code"], "restore_preview_stale")
-        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\n")
 
     def test_index_change_invalidates_preview(self) -> None:
         self.reset_worktree_to_base()
@@ -498,7 +498,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
                     **options,
                 )
                 self.assertIn(response.status, (401, 403))
-        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\n")
 
     def test_binary_change_is_a_conflict_and_requires_explicit_opt_in(self) -> None:
         (self.root / "tracked.txt").write_bytes(b"base tracked\n")
