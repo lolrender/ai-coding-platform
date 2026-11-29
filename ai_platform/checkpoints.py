@@ -234,6 +234,34 @@ class CheckpointService:
         queue: deque[tuple[bytes, ...]] = deque([()])
         seen_entries = 0
 
+
+        # Ask Git for ignored untracked entries before walking the tree. With
+        # --directory, fully ignored directories are returned once with a
+        # trailing slash, allowing the scanner to prune them without opening
+        # every file beneath node_modules, build output, or virtualenvs.
+        ignored_result = self.runner.run(
+            root,
+            ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+            max_bytes=self.config.max_git_output_bytes,
+        )
+        if ignored_result.truncated or ignored_result.returncode != 0:
+            raise AppError(
+                503,
+                "checkpoint_ignore_failed",
+                "Git could not enumerate ignored project files safely.",
+                {"returncode": ignored_result.returncode, "truncated": bool(ignored_result.truncated)},
+            )
+        ignored_files: set[bytes] = set()
+        ignored_directories: set[bytes] = set()
+        for value in ignored_result.stdout.split(b"\0"):
+            if not value:
+                continue
+            if value.endswith(b"/"):
+                ignored_directories.add(value[:-1])
+            else:
+                ignored_files.add(value)
+        skipped_ignored: list[str] = []
+
         while queue:
             parts = queue.popleft()
             directory_fd = self._open_directory(root_fd, parts, directories)
@@ -249,6 +277,12 @@ class CheckpointService:
                     if seen_entries > self.config.workspace_max_files:
                         raise AppError(413, "checkpoint_file_limit", "The project contains more filesystem entries than the checkpoint limit permits.")
                     if not parts and name_bytes == b".git":
+                        continue
+                    if relative in ignored_directories:
+                        skipped_ignored.append(_display_path(relative) + "/")
+                        continue
+                    if relative in ignored_files:
+                        skipped_ignored.append(_display_path(relative))
                         continue
                     if relative in gitlink_set:
                         unsupported.append(_unsupported(relative, "gitlink"))
@@ -316,45 +350,9 @@ class CheckpointService:
             finally:
                 os.close(directory_fd)
 
-        # Enumerate ignored, untracked paths through Git's exclude engine.
-        # Do not feed filesystem names to check-ignore: the shared Git runner
-        # intentionally enables --literal-pathspecs, which check-ignore rejects.
-        # ls-files provides the same ignored/untracked classification without
-        # pathspec parsing and preserves arbitrary path bytes with -z.
-        result = self.runner.run(
-            root,
-            ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
-            max_bytes=self.config.max_git_output_bytes,
-        )
-        if result.truncated or result.returncode != 0:
-            raise AppError(
-                503,
-                "checkpoint_ignore_failed",
-                "Git could not evaluate project ignore rules.",
-                {"returncode": result.returncode, "truncated": bool(result.truncated)},
-            )
-        ignored_files: set[bytes] = set()
-        ignored_directory_prefixes: set[bytes] = set()
-        for value in result.stdout.split(b"\0"):
-            if not value:
-                continue
-            if value.endswith(b"/"):
-                parts = value[:-1].split(b"/")
-                for index in range(1, len(parts) + 1):
-                    ignored_directory_prefixes.add(b"/".join(parts[:index]))
-            else:
-                ignored_files.add(value)
-
         selected: list[dict[str, Any]] = []
-        skipped_ignored: list[str] = []
         for item in entries:
             path_bytes = item["path_bytes"]
-            if path_bytes in ignored_directory_prefixes:
-                skipped_ignored.append((item["text_path"] or _display_path(path_bytes)) + "/")
-                continue
-            if path_bytes in ignored_files:
-                skipped_ignored.append(item["text_path"] or _display_path(path_bytes))
-                continue
             if item["kind"] == "unsupported":
                 unsupported.append(_unsupported(path_bytes, item.get("reason", "unsupported_entry")))
             elif item["kind"] == "file":
