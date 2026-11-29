@@ -457,6 +457,22 @@ class CheckpointRestoreService:
                         if total_current_bytes > self.config.restore_max_total_bytes:
                             raise AppError(413, "restore_selection_too_large", "The selected current files exceed the total restore inspection limit.")
                     index = repo_state["index"].get(path)
+                    index_matches_target = (
+                        (index is None and target is None)
+                        or (
+                            index is not None and target is not None
+                            and index.get("mode") == target.get("mode")
+                            and index.get("oid") == target.get("oid")
+                        )
+                    )
+                    index_effect = None
+                    if not index_matches_target:
+                        if target is None and index is not None:
+                            index_effect = "The Git index entry will remain unchanged; deleting this working-tree file will leave an unstaged deletion relative to the index."
+                        elif target is not None and index is None:
+                            index_effect = "The Git index has no entry for this path; the restored file will remain untracked."
+                        elif target is not None and index is not None:
+                            index_effect = "The Git index entry will remain unchanged and will differ from the restored working-tree file."
                     index_matches_base = (
                         (index is None and base is None)
                         or (
@@ -522,6 +538,7 @@ class CheckpointRestoreService:
                             "sha256": current.get("sha256"), "size": current.get("size"),
                         },
                         "target": target, "diff": diff, "binary": binary,
+                        "index_effect": index_effect,
                     })
                 conflicts = sorted(row["path"] for row in path_rows if row.get("conflict"))
                 if not set(overwrite).issubset(conflicts):
@@ -948,10 +965,17 @@ class CheckpointRestoreService:
                         path = item["path"]
                         expected = payload["path_fingerprints"][path]
                         if item["status"] == "already_target":
-                            outcomes.append({"path": path, "status": "already_target", "action": "none"})
+                            outcomes.append({
+                                "path": path, "status": "already_target", "action": "none",
+                                "index_effect": item.get("index_effect"),
+                            })
                             continue
                         if item.get("conflict") and path not in approved:
-                            outcomes.append({"path": path, "status": "skipped_conflict", "reason": item.get("conflict_reasons", [])})
+                            outcomes.append({
+                                "path": path, "status": "skipped_conflict",
+                                "reason": item.get("conflict_reasons", []),
+                                "index_effect": item.get("index_effect"),
+                            })
                             continue
                         target_entry = item.get("target")
                         try:
@@ -959,7 +983,7 @@ class CheckpointRestoreService:
                                 root, root_fd, path, target_entry, expected,
                                 payload["object_format"], created_directories,
                             )
-                            outcomes.append(result)
+                            outcomes.append(result | {"index_effect": item.get("index_effect")})
                         except Exception as exc:
                             outcomes.append({
                                 "path": path,
