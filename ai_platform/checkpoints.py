@@ -323,7 +323,7 @@ class CheckpointService:
         # pathspec parsing and preserves arbitrary path bytes with -z.
         result = self.runner.run(
             root,
-            ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+            ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
             max_bytes=self.config.max_git_output_bytes,
         )
         if result.truncated or result.returncode != 0:
@@ -333,13 +333,26 @@ class CheckpointService:
                 "Git could not evaluate project ignore rules.",
                 {"returncode": result.returncode, "truncated": bool(result.truncated)},
             )
-        ignored = {value for value in result.stdout.split(b"\\0") if value}
+        ignored_files: set[bytes] = set()
+        ignored_directory_prefixes: set[bytes] = set()
+        for value in result.stdout.split(b"\0"):
+            if not value:
+                continue
+            if value.endswith(b"/"):
+                parts = value[:-1].split(b"/")
+                for index in range(1, len(parts) + 1):
+                    ignored_directory_prefixes.add(b"/".join(parts[:index]))
+            else:
+                ignored_files.add(value)
 
         selected: list[dict[str, Any]] = []
         skipped_ignored: list[str] = []
         for item in entries:
             path_bytes = item["path_bytes"]
-            if path_bytes in ignored:
+            if path_bytes in ignored_directory_prefixes:
+                skipped_ignored.append((item["text_path"] or _display_path(path_bytes)) + "/")
+                continue
+            if path_bytes in ignored_files:
                 skipped_ignored.append(item["text_path"] or _display_path(path_bytes))
                 continue
             if item["kind"] == "unsupported":
