@@ -273,6 +273,7 @@ class OpenCodeHTTPClient:
             if (
                 not isinstance(permission, str)
                 or not isinstance(pattern, str)
+                or not isinstance(action, str)
                 or action not in {"allow", "deny", "ask"}
             ):
                 raise OpenCodeProtocolError("OpenCode agent permission rule is malformed.")
