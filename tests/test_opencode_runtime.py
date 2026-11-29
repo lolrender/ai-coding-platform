@@ -48,7 +48,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "target = args[args.index('--') + 1]\n"
             "if target == '/opt/ai-platform/opencode':\n"
             "    index = args.index('/opt/ai-platform/opencode') - 1\n"
-            "    target = args[index + 1]\\n"
+            "    target = args[index + 1]\n"
             "os.execvpe(target, [target, *args[args.index('--') + 2:]], os.environ)\n",
             encoding="utf-8",
         )
