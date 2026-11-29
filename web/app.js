@@ -1056,6 +1056,8 @@ async function reviewSelectedRestore() {
 }
 
 function renderFinalRestorePreview(preview) {
+  el.restorePathList.hidden = true;
+  el.restoreReviewButton.parentElement.hidden = true;
   el.restoreDiffList.replaceChildren();
   for (const row of preview.paths || []) {
     const item = document.createElement("section");
@@ -1069,6 +1071,12 @@ function renderFinalRestorePreview(preview) {
       ? `Conflict: ${(row.conflict_reasons || []).join(", ")}${preview.overwrite_conflicts.includes(row.path) ? " · explicitly approved" : " · will be skipped"}`
       : "No conflict detected at preview time.";
     item.append(meta);
+    if (row.index_effect) {
+      const indexNote = document.createElement("p");
+      indexNote.className = "restore-path-meta";
+      indexNote.textContent = `Git index consequence: ${row.index_effect}`;
+      item.append(indexNote);
+    }
     const diff = document.createElement("pre");
     diff.textContent = row.diff || (row.binary ? "Binary content; text diff unavailable." : "No text diff available.");
     item.append(diff);
@@ -1135,6 +1143,17 @@ async function confirmCheckpointRestore() {
     await loadCheckpoints();
   } catch (error) {
     showError(error);
+    if (error && typeof error.code === "string" && error.code.startsWith("restore_")) {
+      state.restoreFinal = null;
+      el.restoreConfirmButton.disabled = true;
+      el.restoreFinalPanel.hidden = true;
+      el.restorePathList.hidden = false;
+      el.restoreReviewButton.parentElement.hidden = false;
+      el.restoreReviewButton.disabled = false;
+      if (["restore_recovery_required", "restore_stopped_with_recovery_point"].includes(error.code)) {
+        await loadCheckpoints();
+      }
+    }
   } finally {
     setBusy(el.restoreConfirmButton, false);
     if (completed) el.restoreConfirmButton.disabled = true;
@@ -1159,7 +1178,14 @@ el.removeProject.addEventListener("click", removeSelectedProject);
 el.createCheckpoint.addEventListener("click", () => void createCheckpoint());
 el.restoreReviewButton.addEventListener("click", () => void reviewSelectedRestore());
 el.restoreConfirmButton.addEventListener("click", () => void confirmCheckpointRestore());
-el.restoreBackButton.addEventListener("click", () => { el.restoreFinalPanel.hidden = true; el.restoreStatus.textContent = "Adjust the selection and review it again."; });
+el.restoreBackButton.addEventListener("click", () => {
+  state.restoreFinal = null;
+  el.restoreFinalPanel.hidden = true;
+  el.restorePathList.hidden = false;
+  el.restoreReviewButton.parentElement.hidden = false;
+  el.restoreReviewButton.disabled = false;
+  el.restoreStatus.textContent = "Adjust the selection and review it again.";
+});
 el.restoreCancelButton.addEventListener("click", closeRestorePanel);
 async function doSave() {
   if (!state.fileInfo || !state.selectedProject) return;
