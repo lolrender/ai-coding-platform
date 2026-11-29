@@ -717,6 +717,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.reset_worktree_to_base()
         preview = self.preview(["gone.txt", "new.txt", "tracked.txt"])
         self.assertEqual(preview.status, 200, preview.text)
+        preview_id = preview.json()["preview_id"]
         service = self.harness.server.checkpoint_restore
         real_apply = service._apply_one
         calls = 0
@@ -740,9 +741,22 @@ class CheckpointRestoreApiTests(unittest.TestCase):
             result.json()["pre_restore_checkpoint_id"],
         )
         self.assertTrue(operations[0]["recovery_checkpoint_available"])
+        with self.harness.server.database.connect() as connection:
+            connection.execute(
+                "UPDATE checkpoint_restore_previews SET expires_at = 0 WHERE id = ?",
+                (preview_id,),
+            )
+        # Creating another preview runs the ledger cleanup. The unresolved
+        # recovery record must survive even after its one-time token expires.
+        next_preview = self.preview(["tracked.txt"])
+        self.assertEqual(next_preview.status, 200, next_preview.text)
+        retained = self.harness.request(
+            "GET", f"/api/projects/{self.project['id']}/restore-operations"
+        ).json()["operations"]
+        self.assertTrue(any(row["preview_id"] == preview_id for row in retained))
 
 
-    def test_project_root_replacement_during_last_write_requires_recovery(self) -> None:
+    def test_project_root_replacement_during_last_write_requires_recovery(self) -> None
         self.reset_worktree_to_base()
         preview = self.preview(["tracked.txt"])
         self.assertEqual(preview.status, 200, preview.text)
