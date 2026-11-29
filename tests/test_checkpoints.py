@@ -254,7 +254,7 @@ class CheckpointApiTests(unittest.TestCase):
             nonlocal changed
             result = real_run(cwd, args, **kwargs)
             if args and args[0] == "ls-files" and "--ignored" in args and not changed:
-                (self.root / ".git" / "info" / "exclude").write_text("late.tmp\\n", encoding="utf-8")
+                (self.root / ".git" / "info" / "exclude").write_text("late.tmp\n", encoding="utf-8")
                 changed = True
             return result
 
