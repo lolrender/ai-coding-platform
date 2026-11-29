@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from tests import ServerHarness
