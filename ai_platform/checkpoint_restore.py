@@ -1115,20 +1115,33 @@ class CheckpointRestoreService:
                         verified_recovery = self.checkpoints.get(project_id, pre_restore_id)
                         if verified_recovery["status"] != "complete":
                             raise AppError(409, "restore_recovery_checkpoint_incomplete", "The pre-restore recovery checkpoint is incomplete; no files were changed.", {"checkpoint_id": pre_restore_id})
-                        recovery_files = {
-                            entry.get("path") for entry in verified_recovery["manifest"].get("files", [])
+                        recovery_entries = {
+                            entry.get("path"): entry
+                            for entry in verified_recovery["manifest"].get("files", [])
                             if isinstance(entry, dict) and isinstance(entry.get("path"), str)
                         }
-                        uncovered = sorted(
-                            path for path in (item["path"] for item in applicable)
-                            if payload["path_fingerprints"][path].get("kind") == "file"
-                            and path not in recovery_files
-                        )
-                        if uncovered:
+                        uncovered: list[str] = []
+                        mismatched: list[str] = []
+                        for path in (item["path"] for item in applicable):
+                            expected_current = payload["path_fingerprints"][path]
+                            if expected_current.get("kind") != "file":
+                                continue
+                            recovery_entry = recovery_entries.get(path)
+                            if recovery_entry is None:
+                                uncovered.append(path)
+                            elif any(recovery_entry.get(key) != expected_current.get(source_key) for key, source_key in (
+                                ("sha256", "sha256"), ("mode", "mode"), ("size", "size")
+                            )):
+                                mismatched.append(path)
+                        if uncovered or mismatched:
                             raise AppError(
                                 409, "restore_recovery_coverage_incomplete",
-                                "The pre-restore checkpoint did not capture every existing file that this restore would overwrite or delete. No project files were changed.",
-                                {"checkpoint_id": pre_restore_id, "paths": uncovered[:100]},
+                                "The pre-restore checkpoint did not capture every affected file with the exact bytes and mode reviewed in the preview. No project files were changed.",
+                                {
+                                    "checkpoint_id": pre_restore_id,
+                                    "uncovered_paths": uncovered[:100],
+                                    "mismatched_paths": mismatched[:100],
+                                },
                             )
                         recovery_checkpoint_created = True
                         restore_phase = "recovery_checkpoint_ready"
