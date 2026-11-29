@@ -75,6 +75,10 @@ class FakeOpenCodeClient:
         self.calls.append(("abort", session_id))
         return True
 
+    def reply_permission(self, session_id: str, permission_id: str, response: str) -> bool:
+        self.calls.append(("reply_permission", session_id, permission_id, response))
+        return True
+
 
 class OpenCodeAgentAdapterTests(unittest.TestCase):
     def make_adapter(self, *, gate=None, version=(1, 19, 4), version_label=None):
@@ -157,6 +161,28 @@ class OpenCodeAgentAdapterTests(unittest.TestCase):
         self.assertTrue(result.request_accepted)
         self.assertFalse(result.process_termination_confirmed)
         self.assertIn(("abort", "ses_created"), client.calls)
+
+    def test_permission_resolution_is_one_time_and_session_bound(self) -> None:
+        adapter, client = self.make_adapter()
+        session = adapter.create_session()
+        self.assertTrue(adapter.reply_permission(session, "perm_once", True))
+        self.assertTrue(adapter.reply_permission(session, "perm_reject", False))
+        self.assertIn(
+            ("reply_permission", "ses_created", "perm_once", "once"), client.calls
+        )
+        self.assertIn(
+            ("reply_permission", "ses_created", "perm_reject", "reject"), client.calls
+        )
+        with self.assertRaises(ValueError):
+            adapter.reply_permission(session, "perm_bad", "always")
+        with self.assertRaises(ValueError):
+            adapter.reply_permission(session, "", True)
+        with self.assertRaises(ProviderSessionLost):
+            adapter.reply_permission(
+                type(session)(session.provider_session_id, {"agent_name": "other"}),
+                "perm_foreign",
+                True,
+            )
 
     def test_close_does_not_delete_or_abort_provider_session(self) -> None:
         adapter, client = self.make_adapter()
