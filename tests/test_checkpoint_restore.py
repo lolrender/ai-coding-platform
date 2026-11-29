@@ -763,7 +763,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertTrue(any(row["preview_id"] == preview_id for row in retained))
 
 
-    def test_project_root_replacement_during_last_write_requires_recovery(self) -> None
+    def test_project_root_replacement_during_last_write_requires_recovery(self) -> None:
         self.reset_worktree_to_base()
         preview = self.preview(["tracked.txt"])
         self.assertEqual(preview.status, 200, preview.text)
