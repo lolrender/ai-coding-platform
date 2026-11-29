@@ -534,7 +534,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         original = self.root / "temporary-parent"
         original.mkdir()
         identity = original.stat()
-        original.rmdir()
+        original.rename(self.root / "original-parent-kept-alive")
         replacement = self.root / "temporary-parent"
         replacement.mkdir()
         parent_fd = os.open(self.root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
