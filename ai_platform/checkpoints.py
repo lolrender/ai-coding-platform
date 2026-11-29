@@ -220,6 +220,21 @@ class CheckpointService:
                 pass
             raise
 
+    def _ignored_inventory(self, root: Path) -> bytes:
+        result = self.runner.run(
+            root,
+            ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+            max_bytes=self.config.max_git_output_bytes,
+        )
+        if result.truncated or result.returncode != 0:
+            raise AppError(
+                503,
+                "checkpoint_ignore_failed",
+                "Git could not enumerate ignored project files safely.",
+                {"returncode": result.returncode, "truncated": bool(result.truncated)},
+            )
+        return result.stdout
+
     def _enumerate(
         self,
         root: Path,
@@ -239,21 +254,10 @@ class CheckpointService:
         # --directory, fully ignored directories are returned once with a
         # trailing slash, allowing the scanner to prune them without opening
         # every file beneath node_modules, build output, or virtualenvs.
-        ignored_result = self.runner.run(
-            root,
-            ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
-            max_bytes=self.config.max_git_output_bytes,
-        )
-        if ignored_result.truncated or ignored_result.returncode != 0:
-            raise AppError(
-                503,
-                "checkpoint_ignore_failed",
-                "Git could not enumerate ignored project files safely.",
-                {"returncode": ignored_result.returncode, "truncated": bool(ignored_result.truncated)},
-            )
+        ignored_inventory = self._ignored_inventory(root)
         ignored_files: set[bytes] = set()
         ignored_directories: set[bytes] = set()
-        for value in ignored_result.stdout.split(b"\0"):
+        for value in ignored_inventory.split(b"\0"):
             if not value:
                 continue
             if value.endswith(b"/"):
@@ -368,7 +372,7 @@ class CheckpointService:
             if (text_path, "gitlink") not in known_unsupported and not any(row.get("path_b64") == base64.b64encode(path).decode("ascii") for row in unsupported):
                 unsupported.append(_unsupported(path, "gitlink"))
 
-        return selected, directories, unsupported, sorted(set(skipped_ignored))
+        return selected, directories, unsupported, sorted(set(skipped_ignored)), hashlib.sha256(ignored_inventory).hexdigest()
 
     def _read_and_hash_file(
         self,
@@ -605,6 +609,25 @@ class CheckpointService:
         manifest_sha256: str,
     ) -> None:
         with self.database.connect() as connection:
+            # Serialize quota checks across server processes before inserting.
+            connection.execute("BEGIN IMMEDIATE")
+            usage = connection.execute(
+                """SELECT
+                       COUNT(*) AS total_count,
+                       COALESCE(SUM(byte_count), 0) AS total_bytes,
+                       COALESCE(SUM(CASE WHEN project_id = ? THEN 1 ELSE 0 END), 0) AS project_count,
+                       COALESCE(SUM(CASE WHEN project_id = ? THEN byte_count ELSE 0 END), 0) AS project_bytes
+                   FROM checkpoints""",
+                (project_id, project_id),
+            ).fetchone()
+            if usage["total_count"] >= self.config.checkpoint_max_total:
+                raise AppError(429, "checkpoint_count_limit", "The platform checkpoint count limit has been reached.")
+            if usage["project_count"] >= self.config.checkpoint_max_per_project:
+                raise AppError(429, "checkpoint_project_count_limit", "This project has reached its checkpoint count limit.")
+            if usage["total_bytes"] + byte_count > self.config.checkpoint_max_total_bytes:
+                raise AppError(429, "checkpoint_storage_limit", "The platform checkpoint storage limit has been reached.")
+            if usage["project_bytes"] + byte_count > self.config.checkpoint_max_project_bytes:
+                raise AppError(429, "checkpoint_project_storage_limit", "This project has reached its checkpoint storage limit.")
             connection.execute(
                 """INSERT INTO checkpoints (
                     id, project_id, ref_name, status, created_at, base_commit_sha,
@@ -648,7 +671,7 @@ class CheckpointService:
                 if object_format not in ("sha1", "sha256"):
                     raise AppError(409, "checkpoint_object_format_unsupported", "The repository uses an unsupported Git object format.")
                 state_before = self._capture_state(canonical, object_format)
-                selected, directories, unsupported, skipped_ignored = self._enumerate(
+                selected, directories, unsupported, skipped_ignored, ignored_inventory_sha256 = self._enumerate(
                     canonical, root_fd, root_signature, state_before["gitlinks"]
                 )
 
@@ -704,6 +727,8 @@ class CheckpointService:
                 for key in ("head", "base_tree", "branch", "index_sha256"):
                     if state_before[key] != state_final[key]:
                         raise AppError(409, "checkpoint_repository_changed", "HEAD, the branch, or the Git index changed during checkpoint creation.")
+                if hashlib.sha256(self._ignored_inventory(canonical)).hexdigest() != ignored_inventory_sha256:
+                    raise AppError(409, "checkpoint_ignore_rules_changed", "Git ignore rules or the ignored-file inventory changed during checkpoint creation.")
 
                 zeros = "0" * (40 if object_format == "sha1" else 64)
                 self._run(
@@ -746,6 +771,17 @@ class CheckpointService:
                         for item in prepared
                     ],
                     "metadata_exclusions": [".git"],
+                    "preserved_metadata": ["file contents", "executable bit"],
+                    "not_preserved_metadata": [
+                        "ownership and group",
+                        "read/write permission bits",
+                        "timestamps",
+                        "directory metadata",
+                        "ACLs",
+                        "extended attributes",
+                        "hard-link relationships",
+                        "sparse-file layout",
+                    ],
                     "skipped_ignored": skipped_ignored,
                     "unsupported_paths": unsupported,
                 }
