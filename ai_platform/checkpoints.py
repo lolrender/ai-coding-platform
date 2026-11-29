@@ -793,7 +793,7 @@ class CheckpointService:
         )
         if commit_result.returncode != 0 or commit_result.truncated:
             raise AppError(409, "checkpoint_object_invalid", "The checkpoint commit object cannot be read safely.")
-        headers, separator, _message = commit_result.stdout.partition(b"\\n\\n")
+        headers, separator, _message = commit_result.stdout.partition(b"\n\n")
         if not separator:
             raise AppError(409, "checkpoint_object_invalid", "The checkpoint commit object has an invalid header.")
         tree_values: list[bytes] = []
