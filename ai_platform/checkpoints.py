@@ -334,7 +334,12 @@ class CheckpointService:
                     max_bytes=self.config.max_git_output_bytes,
                 )
             if result.truncated or result.returncode not in (0, 1):
-                raise AppError(503, "checkpoint_ignore_failed", "Git could not evaluate project ignore rules.")
+                raise AppError(
+                    503,
+                    "checkpoint_ignore_failed",
+                    "Git could not evaluate project ignore rules.",
+                    {"returncode": result.returncode, "truncated": bool(result.truncated)},
+                )
             ignored = {value for value in result.stdout.split(b"\0") if value}
 
         selected: list[dict[str, Any]] = []
