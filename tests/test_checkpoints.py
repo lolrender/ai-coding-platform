@@ -179,7 +179,7 @@ class CheckpointApiTests(unittest.TestCase):
 
     def test_ignored_directories_are_pruned_before_recursion(self) -> None:
         ignore_file = self.root / ".gitignore"
-        ignore_file.write_text(ignore_file.read_text(encoding="utf-8") + "ignored-dir/\\n", encoding="utf-8")
+        ignore_file.write_text(ignore_file.read_text(encoding="utf-8") + "ignored-dir/\n", encoding="utf-8")
         ignored_root = self.root / "ignored-dir"
         nested = ignored_root / "nested" / "deep"
         nested.mkdir(parents=True)
@@ -205,7 +205,7 @@ class CheckpointApiTests(unittest.TestCase):
 
     def test_tracked_files_inside_ignored_directory_are_still_snapshotted(self) -> None:
         ignore_file = self.root / ".gitignore"
-        ignore_file.write_text(ignore_file.read_text(encoding="utf-8") + "tracked-ignored/\\n", encoding="utf-8")
+        ignore_file.write_text(ignore_file.read_text(encoding="utf-8") + "tracked-ignored/\n", encoding="utf-8")
         tracked_directory = self.root / "tracked-ignored"
         tracked_directory.mkdir()
         tracked = tracked_directory / "keep.txt"
