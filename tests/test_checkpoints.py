@@ -36,7 +36,7 @@ class CheckpointApiTests(unittest.TestCase):
         (self.root / ".gitignore").write_text("ignored.tmp\n", encoding="utf-8")
         (self.root / "new.txt").write_text("new workspace content\n", encoding="utf-8")
         (self.root / "ignored.tmp").write_text("must not enter checkpoint\n", encoding="utf-8")
-        self.raw_payload = b"\\x00raw\\xffbytes\\r\\nwith\\nnewlines"
+        self.raw_payload = b"\x00raw\xffbytes\r\nwith\nnewlines"
         (self.root / "raw.bin").write_bytes(self.raw_payload)
         os.chmod(self.root / "raw.bin", 0o751)
         self.git_status_before = self.git("status", "--porcelain=v1", "-z")
@@ -208,7 +208,7 @@ class CheckpointApiTests(unittest.TestCase):
             stderr=subprocess.PIPE,
             env=self.env,
         )
-        (empty_root / "binary.dat").write_bytes(b"\\x00\\xff\\r\\n")
+        (empty_root / "binary.dat").write_bytes(b"\x00\xff\r\n")
         project = self.harness.register(str(empty_root))
         response = self.harness.request(
             "POST", f"/api/projects/{project['id']}/checkpoints", body={}
