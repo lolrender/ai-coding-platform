@@ -242,3 +242,24 @@ class Database:
         connection.execute(
             "CREATE INDEX idx_checkpoints_project_created ON checkpoints(project_id, created_at DESC, id DESC)"
         )
+
+    @staticmethod
+    def _migrate_v3_to_v4(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """CREATE TABLE checkpoint_restore_previews (
+                id TEXT PRIMARY KEY CHECK(length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+                token_sha256 TEXT NOT NULL UNIQUE CHECK(length(token_sha256) = 64),
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+                checkpoint_id TEXT NOT NULL REFERENCES checkpoints(id) ON DELETE RESTRICT,
+                created_at TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('pending', 'executing', 'consumed', 'expired', 'failed')),
+                payload_json TEXT NOT NULL,
+                result_json TEXT,
+                FOREIGN KEY(checkpoint_id, project_id)
+                    REFERENCES checkpoints(id, project_id) ON DELETE RESTRICT
+            )"""
+        )
+        connection.execute(
+            "CREATE INDEX idx_restore_previews_project_expiry ON checkpoint_restore_previews(project_id, expires_at)"
+        )
