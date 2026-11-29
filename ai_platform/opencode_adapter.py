@@ -62,7 +62,7 @@ class OpenCodeAgentAdapter:
         required_methods = (
             "health", "verify_agent_default_deny", "verify_mcp_connected",
             "tool_filter", "create_session", "session_status", "submit_prompt",
-            "events", "abort",
+            "events", "abort", "reply_permission",
         )
         if any(not callable(getattr(client, name, None)) for name in required_methods):
             raise ValueError("A compatible OpenCode HTTP client is required.")
@@ -220,6 +220,27 @@ class OpenCodeAgentAdapter:
             request_accepted=accepted,
             process_termination_confirmed=False,
         )
+
+    def reply_permission(
+        self, session: ProviderSession, permission_id: str, approved: bool
+    ) -> bool:
+        """Resolve one provider permission using a one-time decision only."""
+        if not isinstance(session, ProviderSession):
+            raise ValueError("An OpenCode provider session is required.")
+        if session.metadata.get("agent_name") != self.agent_name:
+            raise ProviderSessionLost("The OpenCode session does not belong to this adapter configuration.")
+        if not isinstance(permission_id, str) or not permission_id or len(permission_id) > 512:
+            raise ValueError("The OpenCode permission identifier is invalid.")
+        if type(approved) is not bool:
+            raise ValueError("The OpenCode permission decision must be boolean.")
+        self._ensure_ready()
+        response = "once" if approved else "reject"
+        accepted = self.client.reply_permission(
+            session.provider_session_id, permission_id, response
+        )
+        if type(accepted) is not bool:
+            raise UnsupportedCapability("OpenCode returned an invalid permission decision response.")
+        return accepted
 
     def close_session(self, session: ProviderSession) -> None:
         # OpenCode v1 has no session-close operation. The supervised runtime
