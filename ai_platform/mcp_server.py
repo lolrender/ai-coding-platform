@@ -108,6 +108,8 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
             for key in expired:
                 self.server._sessions.pop(key, None)
             valid = session_id in self.server._sessions
+            if valid:
+                self.server._sessions[session_id] = now + _SESSION_TTL_SECONDS
         return (session_id, None) if valid else (None, 404)
 
     def _request_body(self) -> object | None:
@@ -337,6 +339,9 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._send_error(401, -32004, "MCP authentication is required.")
             return
+        if self.headers.get("MCP-Protocol-Version") != MCP_PROTOCOL_VERSION:
+            self._send_error(400, -32600, "MCP protocol version header is missing or unsupported.")
+            return
         session_id, session_error = self._session()
         if session_error is not None or session_id is None:
             status = session_error or 400
@@ -367,8 +372,13 @@ class MCPHTTPServer(_MCPUnixServer):
         path = Path(socket_path)
         if not path.is_absolute() or path.is_symlink() or len(os.fsencode(path)) >= 108:
             raise ValueError("The MCP Unix socket path is invalid.")
-        if not isinstance(token, str) or len(token) < 32:
-            raise ValueError("The MCP bearer token must contain at least 32 characters.")
+        if (
+            not isinstance(token, str)
+            or len(token) < 32
+            or not token.isascii()
+            or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for char in token)
+        ):
+            raise ValueError("The MCP bearer token must be at least 32 URL-safe ASCII characters.")
         if not isinstance(files, ProjectFiles):
             raise ValueError("MCP workspace file access is invalid.")
         try:
