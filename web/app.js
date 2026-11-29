@@ -927,6 +927,8 @@ async function openCheckpointRestore(checkpoint) {
   el.restoreTitle.textContent = "Review checkpoint changes";
   el.restoreWarning.textContent = "This is a read-only discovery preview. No project files will change until you explicitly confirm the final restore.";
   el.restoreStatus.textContent = "Building restore preview…";
+  el.restorePathList.hidden = false;
+  el.restoreReviewButton.parentElement.hidden = false;
   el.restorePathList.replaceChildren();
   el.restoreFinalPanel.hidden = true;
   el.restoreResultPanel.hidden = true;
@@ -960,6 +962,8 @@ async function openCheckpointRestore(checkpoint) {
 }
 
 function renderRestoreSelection(preview) {
+  el.restorePathList.hidden = false;
+  el.restoreReviewButton.parentElement.hidden = false;
   el.restorePathList.replaceChildren();
   el.restoreFinalPanel.hidden = true;
   el.restoreResultPanel.hidden = true;
