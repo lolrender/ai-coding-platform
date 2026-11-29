@@ -403,6 +403,33 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"nested checkpoint content\\n")
         self.assertEqual(sibling.read_bytes(), b"second nested file\\n")
 
+    def test_unexpected_post_write_failure_exposes_recovery_checkpoint(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        service = self.harness.server.checkpoint_restore
+        real_state = service._repository_state
+        calls = 0
+
+        def fail_after_restore(root, object_format):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                raise OSError("simulated repository verification failure")
+            return real_state(root, object_format)
+
+        with patch.object(service, "_repository_state", side_effect=fail_after_restore):
+            response = self.execute(preview.json())
+
+        self.assertEqual(response.status, 500, response.text)
+        error = response.json()["error"]
+        self.assertEqual(error["code"], "restore_recovery_required")
+        recovery_id = error["details"]["pre_restore_checkpoint_id"]
+        self.assertTrue(recovery_id)
+        recovery = self.harness.server.checkpoints.get(self.project["id"], recovery_id)
+        self.assertEqual(recovery["status"], "complete")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"checkpoint version\\n")
+
     def test_failed_temp_write_cleans_restore_temporary_file(self) -> None:
         self.reset_worktree_to_base()
         preview = self.preview(["tracked.txt"])
