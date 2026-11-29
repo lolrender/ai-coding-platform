@@ -326,6 +326,23 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(expired.status, 409)
         self.assertEqual(expired.json()["error"]["code"], "restore_preview_expired")
 
+    def test_oversized_diff_refuses_preview_without_truncation(self) -> None:
+        self.reset_worktree_to_base()
+        (self.root / "tracked.txt").write_text("".join(f"line {index}\\n" for index in range(100)), encoding="utf-8")
+        service = self.harness.server.checkpoint_restore
+        service.config = replace(service.config, max_diff_bytes=64)
+
+        response = self.preview(["tracked.txt"])
+
+        self.assertEqual(response.status, 413, response.text)
+        self.assertEqual(response.json()["error"]["code"], "restore_preview_too_large")
+        with self.harness.server.database.connect() as connection:
+            count = connection.execute(
+                "SELECT COUNT(*) FROM checkpoint_restore_previews WHERE project_id = ?",
+                (self.project["id"],),
+            ).fetchone()[0]
+        self.assertEqual(count, 0)
+
     def test_oversized_current_file_is_marked_not_restorable(self) -> None:
         (self.root / "large.txt").write_bytes(b"old")
         created = self.harness.request("POST", self.collection_url, body={})
