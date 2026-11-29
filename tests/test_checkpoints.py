@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import unittest
@@ -35,6 +36,9 @@ class CheckpointApiTests(unittest.TestCase):
         (self.root / ".gitignore").write_text("ignored.tmp\n", encoding="utf-8")
         (self.root / "new.txt").write_text("new workspace content\n", encoding="utf-8")
         (self.root / "ignored.tmp").write_text("must not enter checkpoint\n", encoding="utf-8")
+        self.raw_payload = b"\\x00raw\\xffbytes\\r\\nwith\\nnewlines"
+        (self.root / "raw.bin").write_bytes(self.raw_payload)
+        os.chmod(self.root / "raw.bin", 0o751)
         self.git_status_before = self.git("status", "--porcelain=v1", "-z")
         self.project = self.harness.register(str(self.root))
 
@@ -94,6 +98,11 @@ class CheckpointApiTests(unittest.TestCase):
         self.assertEqual(
             self.git("show", f"{ref_commit}:new.txt"),
             b"new workspace content\n",
+        )
+        self.assertEqual(self.git("show", f"{ref_commit}:raw.bin"), self.raw_payload)
+        self.assertTrue(
+            self.git("ls-tree", ref_commit, "--", "raw.bin").startswith(b"100755 blob "),
+            "executable file mode must be preserved in the checkpoint tree",
         )
         self.assertEqual(
             self.git("show", f"{ref_commit}:.gitignore"),
@@ -187,6 +196,65 @@ class CheckpointApiTests(unittest.TestCase):
         with self.assertRaises(Exception) as ctx:
             self.harness.server.projects.remove(self.project["id"])
         self.assertEqual(getattr(ctx.exception, "code", None), "project_has_checkpoints")
+
+    def test_unborn_repository_checkpoint_has_no_parent(self) -> None:
+        empty_root = Path(self.harness.temp_dir.name) / "empty-project"
+        empty_root.mkdir(mode=0o700)
+        subprocess.run(
+            ["git", "-C", str(empty_root), "init", "--quiet"],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.env,
+        )
+        (empty_root / "binary.dat").write_bytes(b"\\x00\\xff\\r\\n")
+        project = self.harness.register(str(empty_root))
+        response = self.harness.request(
+            "POST", f"/api/projects/{project['id']}/checkpoints", body={}
+        )
+        self.assertEqual(response.status, 201, response.text)
+        checkpoint = response.json()
+        self.assertIsNone(checkpoint["base_commit_sha"])
+        self.assertEqual(checkpoint["status"], "complete")
+        parents = subprocess.run(
+            ["git", "-C", str(empty_root), "show", "-s", "--format=%P", checkpoint["checkpoint_commit_sha"]],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.env,
+        ).stdout
+        self.assertEqual(parents.strip(), b"")
+
+    def test_detail_rejects_commit_tree_mismatch_even_with_rehashed_manifest(self) -> None:
+        created = self.harness.request("POST", self.collection_url, body={})
+        self.assertEqual(created.status, 201, created.text)
+        checkpoint_id = created.json()["id"]
+        with self.harness.server.database.connect() as connection:
+            row = connection.execute(
+                "SELECT manifest_json FROM checkpoints WHERE id = ?",
+                (checkpoint_id,),
+            ).fetchone()
+            manifest = json.loads(row["manifest_json"])
+            manifest["target_tree_sha"] = "0" * 40
+            manifest_json = json.dumps(manifest, ensure_ascii=True, separators=(",", ":"))
+            connection.execute(
+                """UPDATE checkpoints
+                   SET target_tree_sha = ?, manifest_json = ?, manifest_sha256 = ?
+                   WHERE id = ?""",
+                (
+                    manifest["target_tree_sha"],
+                    manifest_json,
+                    hashlib.sha256(manifest_json.encode("utf-8")).hexdigest(),
+                    checkpoint_id,
+                ),
+            )
+        detail = self.harness.request(
+            "GET", self.collection_url + "/" + checkpoint_id
+        )
+        self.assertEqual(detail.status, 409)
+        self.assertEqual(detail.json()["error"]["code"], "checkpoint_object_invalid")
 
     def test_detail_detects_corrupt_manifest(self) -> None:
         created = self.harness.request("POST", self.collection_url, body={})
