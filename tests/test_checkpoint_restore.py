@@ -209,7 +209,9 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(row["status"], "conflict")
         self.assertIn("untracked_collision", row["conflict_reasons"])
 
-        restored = self.execute(preview.json(), ["new.txt"])
+        approved = self.preview(["new.txt"], ["new.txt"])
+        self.assertEqual(approved.status, 200, approved.text)
+        restored = self.execute(approved.json(), ["new.txt"])
         self.assertEqual(restored.status, 200, restored.text)
         self.assertEqual((self.root / "new.txt").read_bytes(), b"checkpoint addition\n")
 
