@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 import json
 import os
 import subprocess
@@ -131,6 +132,9 @@ class CheckpointApiTests(unittest.TestCase):
         self.assertEqual(detail.status, 200, detail.text)
         manifest = detail.json()["manifest"]
         self.assertEqual(manifest["status"], "complete")
+        self.assertEqual(manifest["preserved_metadata"], ["file contents", "executable bit"])
+        self.assertIn("timestamps", manifest["not_preserved_metadata"])
+        self.assertIn("read/write permission bits", manifest["not_preserved_metadata"])
         self.assertIn("new.txt", {entry["path"] for entry in manifest["files"]})
         self.assertIn("ignored.tmp", manifest["skipped_ignored"])
         serialized = detail.json()["manifest_json"]
@@ -238,6 +242,45 @@ class CheckpointApiTests(unittest.TestCase):
             self.harness.server.checkpoints._open_root(alias_parent / "project")
 
         self.assertEqual(getattr(caught.exception, "code", None), "checkpoint_project_root_unavailable")
+
+    def test_ignore_inventory_change_aborts_checkpoint_publication(self) -> None:
+        late_file = self.root / "late.tmp"
+        late_file.write_text("must not be captured under a changed ignore policy", encoding="utf-8")
+        service = self.harness.server.checkpoints
+        real_run = service.runner.run
+        changed = False
+
+        def change_ignore_rules(cwd, args, **kwargs):
+            nonlocal changed
+            result = real_run(cwd, args, **kwargs)
+            if args and args[0] == "ls-files" and "--ignored" in args and not changed:
+                (self.root / ".git" / "info" / "exclude").write_text("late.tmp\\n", encoding="utf-8")
+                changed = True
+            return result
+
+        with patch.object(service.runner, "run", side_effect=change_ignore_rules):
+            response = self.harness.request("POST", self.collection_url, body={})
+
+        self.assertTrue(changed)
+        self.assertEqual(response.status, 409, response.text)
+        self.assertEqual(response.json()["error"]["code"], "checkpoint_ignore_rules_changed")
+        self.assertEqual(self.harness.request("GET", self.collection_url).json()["checkpoints"], [])
+        self.assertEqual(self.git("for-each-ref", "--format=%(refname)", "refs/ai-platform/checkpoints/"), b"")
+
+    def test_checkpoint_project_quota_is_enforced_before_persist(self) -> None:
+        service = self.harness.server.checkpoints
+        service.config = replace(service.config, checkpoint_max_per_project=1)
+
+        first = self.harness.request("POST", self.collection_url, body={})
+        self.assertEqual(first.status, 201, first.text)
+        second = self.harness.request("POST", self.collection_url, body={})
+
+        self.assertEqual(second.status, 429, second.text)
+        self.assertEqual(second.json()["error"]["code"], "checkpoint_project_count_limit")
+        listed = self.harness.request("GET", self.collection_url)
+        self.assertEqual(len(listed.json()["checkpoints"]), 1)
+        refs = self.git("for-each-ref", "--format=%(refname)", "refs/ai-platform/checkpoints/")
+        self.assertEqual(len(refs.splitlines()), 1)
 
     def test_unsupported_symlink_creates_inspection_only_checkpoint(self) -> None:
         (self.root / "outside-link").symlink_to(self.root / "tracked.txt")
