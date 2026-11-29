@@ -50,8 +50,6 @@ def build_filesystem_sandbox_command(
     arguments: list[str],
     workspace: str | os.PathLike[str],
     runtime_root: str | os.PathLike[str],
-    username: str,
-    password: str,
 ) -> list[str]:
     """Build a fail-closed, filesystem-confined Linux command.
 
@@ -75,10 +73,6 @@ def build_filesystem_sandbox_command(
         raise SandboxUnavailable("The OpenCode executable must be a regular executable file.")
     if not isinstance(arguments, list) or not all(isinstance(arg, str) and "\x00" not in arg for arg in arguments):
         raise SandboxUnavailable("OpenCode arguments must be a list of strings.")
-    if (not isinstance(username, str) or not username or "\x00" in username
-            or not isinstance(password, str) or not password or "\x00" in password):
-        raise SandboxUnavailable("OpenCode sandbox credentials are invalid.")
-
     protected_roots = {
         Path("/"), Path("/home"), Path("/root"), Path("/tmp"), Path("/var"),
         Path("/usr"), Path("/etc"), Path("/opt"), Path("/run"), Path("/proc"),

@@ -38,8 +38,6 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
             arguments=arguments,
             workspace=self.workspace,
             runtime_root=self.runtime,
-            username="opencode",
-            password="test-secret-not-for-logs",
         )
 
     def test_command_uses_minimal_read_only_system_and_writable_workspace(self) -> None:
@@ -90,7 +88,6 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
             build_filesystem_sandbox_command(
                 bwrap=self.fake_bwrap, executable=Path("/usr/bin/true").resolve(),
                 arguments=[], workspace=linked, runtime_root=self.runtime,
-                username="opencode", password="secret",
             )
         (self.runtime / "tmp").rmdir()
         (self.runtime / "tmp").symlink_to(self.root, target_is_directory=True)
@@ -120,7 +117,6 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
         command = build_filesystem_sandbox_command(
             bwrap=resolve_bwrap(), executable=python, arguments=["-c", script],
             workspace=self.workspace, runtime_root=self.runtime,
-            username="opencode", password="test-secret-not-for-logs",
         )
         environment = build_sandbox_environment(username="opencode", password="test-secret-not-for-logs")
         result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=10, check=False)
