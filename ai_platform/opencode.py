@@ -293,7 +293,6 @@ class OpenCodeHTTPClient:
                     if data_lines:
                         yield OpenCodeEvent(event_name, "\n".join(data_lines), event_id)
                     event_name = "message"
-                    event_id = None
                     data_lines = []
                     event_size = 0
                     continue
