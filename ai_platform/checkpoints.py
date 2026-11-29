@@ -498,7 +498,7 @@ class CheckpointService:
             entries = list(nodes[directory])
             for child_name, child_path in children_by_parent[directory]:
                 entries.append((child_name, "tree", tree_oids[child_path], b"040000"))
-            entries.sort(key=lambda value: value[0] + (b"/" if value[1] == "tree" else b"\\0"))
+            entries.sort(key=lambda value: value[0] + (b"/" if value[1] == "tree" else b"\0"))
             with tempfile.TemporaryFile(mode="w+b") as source:
                 for name, kind, oid, mode in entries:
                     source.write(mode + b" " + kind.encode("ascii") + b" " + oid.encode("ascii") + b"\t" + name + b"\0")
