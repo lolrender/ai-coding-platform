@@ -146,10 +146,12 @@ class FakeAgentAdapterTests(unittest.TestCase):
 
     def test_platform_recorder_persists_session_and_events_without_changing_run_state(self) -> None:
         task, run = self.create_run()
+        self.tasks.transition_run(str(run["id"]), "starting", expected_status="created")
         provider = FakeAgentAdapter()
         session = provider.create_session()
         recorder = AgentEventRecorder(self.tasks)
-        recorder.attach_session(str(run["id"]), provider.info, session)
+        attached = recorder.attach_session(str(run["id"]), provider.info, session)
+        self.assertEqual(attached["status"], "planning")
         before_status = self.tasks.get_run(str(run["id"]))["status"]
         for event in provider.submit(session, TaskSubmission("request", ())):
             recorder.persist(str(run["id"]), event)
@@ -164,6 +166,24 @@ class FakeAgentAdapterTests(unittest.TestCase):
         self.assertIn("agent.text", agent_types)
         self.assertIn("agent.tool_activity", agent_types)
         self.assertIn("agent.completed", agent_types)
+
+    def test_session_attachment_and_starting_transition_are_atomic(self) -> None:
+        _task, run = self.create_run()
+        self.tasks.transition_run(str(run["id"]), "starting", expected_status="created")
+        provider = FakeAgentAdapter()
+        session = provider.create_session()
+        recorder = AgentEventRecorder(self.tasks)
+        before = self.events.max_id()
+        with patch.object(self.events, "append_in_transaction", side_effect=RuntimeError("forced")):
+            with self.assertRaises(RuntimeError):
+                recorder.attach_session(str(run["id"]), provider.info, session)
+        stored = self.tasks.get_run(str(run["id"]))
+        self.assertEqual(stored["status"], "starting")
+        self.assertIsNone(stored["provider_session_id"])
+        self.assertEqual(self.events.max_id(), before)
+        attached = recorder.attach_session(str(run["id"]), provider.info, session)
+        self.assertEqual(attached["status"], "planning")
+        self.assertEqual(attached["provider_session_id"], session.provider_session_id)
 
     def test_permission_event_uses_existing_approval_record_path(self) -> None:
         _task, run = self.create_run()
