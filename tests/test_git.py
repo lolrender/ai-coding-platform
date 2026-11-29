@@ -662,6 +662,15 @@ class TestGitStatusParser(BaseGitTest):
         self.assertEqual(len(parsed["entries"]), 1)
         self.assertEqual(parsed["entries"][0]["path"], "valid name.txt")
 
+    def test_porcelain_v2_ignores_unknown_optional_headers(self):
+        parsed = git_service._parse_status_porcelain_v2(
+            b"# branch.head main\\x00"
+            b"# stash 2\\x00"
+            b"? file.txt\\x00"
+        )
+        self.assertEqual(parsed["unsupported_path_count"], 0)
+        self.assertEqual([entry["path"] for entry in parsed["entries"]], ["file.txt"])
+
     def test_porcelain_v2_recognizes_detached_head_and_submodule_state(self):
         parsed = git_service._parse_status_porcelain_v2(
             b"# branch.head (detached)\x00"
