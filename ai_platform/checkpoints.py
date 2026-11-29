@@ -461,9 +461,9 @@ class CheckpointService:
         with tempfile.TemporaryFile(mode="w+b") as paths_input:
             for item in files:
                 path_bytes = os.fsencode(item["spool_path"])
-                if b"\\n" in path_bytes:
+                if b"\n" in path_bytes:
                     raise AppError(409, "checkpoint_temporary_path_unsupported", "The private checkpoint storage path contains a newline.")
-                paths_input.write(path_bytes + b"\\n")
+                paths_input.write(path_bytes + b"\n")
             paths_input.flush()
             paths_input.seek(0)
             output = self._run(
@@ -546,14 +546,14 @@ class CheckpointService:
                     entries = list(nodes[directory])
                     for child_name, child_path in children_by_parent[directory]:
                         entries.append((child_name, "tree", tree_oids[child_path], b"040000"))
-                    entries.sort(key=lambda value: value[0] + (b"/" if value[1] == "tree" else b"\\0"))
+                    entries.sort(key=lambda value: value[0] + (b"/" if value[1] == "tree" else b"\0"))
                     for name, kind, oid, mode in entries:
                         batch_input.write(
                             mode + b" " + kind.encode("ascii") + b" " +
-                            oid.encode("ascii") + b"\\t" + name + b"\\0"
+                            oid.encode("ascii") + b"\t" + name + b"\0"
                         )
                     # An empty NUL record terminates one tree in mktree --batch mode.
-                    batch_input.write(b"\\0")
+                    batch_input.write(b"\0")
                 batch_input.flush()
                 batch_input.seek(0)
                 output = self._run(
