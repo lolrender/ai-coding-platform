@@ -78,7 +78,6 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
                     build_filesystem_sandbox_command(
                         bwrap=self.fake_bwrap, executable=Path("/usr/bin/true").resolve(),
                         arguments=[], workspace=broad_path, runtime_root=self.runtime,
-                        username="opencode", password="secret",
                     )
 
     def test_rejects_symlink_workspace_and_incomplete_runtime_layout(self) -> None:
