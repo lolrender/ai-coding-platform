@@ -66,6 +66,68 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
+
+    def test_wait_until_ready_requires_authenticated_healthy_api(self) -> None:
+        source = (
+            "import base64, json, os, sys\n"
+            "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+            "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
+            "expected = 'Basic ' + base64.b64encode(("
+            "'opencode:' + os.environ['OPENCODE_SERVER_PASSWORD']"
+            ").encode()).decode()\n"
+            "class Handler(BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        if self.path != '/global/health': self.send_error(404); return\n"
+            "        if self.headers.get('Authorization') != expected: self.send_error(401); return\n"
+            "        body = json.dumps({'healthy': True, 'version': '1.2.3'}).encode()\n"
+            "        self.send_response(200)\n"
+            "        self.send_header('Content-Type', 'application/json')\n"
+            "        self.send_header('Content-Length', str(len(body)))\n"
+            "        self.end_headers()\n"
+            "        self.wfile.write(body)\n"
+            "    def log_message(self, *_): pass\n"
+            "HTTPServer(('127.0.0.1', port), Handler).serve_forever()\n"
+        )
+        self._write_executable(source)
+        runtime = OpenCodeRuntime()
+        try:
+            runtime.start(self.executable, self.workspace)
+            health = runtime.wait_until_ready(timeout=3, poll_interval=0.02)
+            self.assertTrue(health.healthy)
+            self.assertEqual(health.version, "1.2.3")
+        finally:
+            runtime.close()
+
+    def test_wait_until_ready_fails_when_process_exits_early(self) -> None:
+        runtime = OpenCodeRuntime()
+        try:
+            runtime.start(self.executable, self.workspace)
+            with self.assertRaisesRegex(OpenCodeRuntimeError, "exited before becoming ready"):
+                runtime.wait_until_ready(timeout=3, poll_interval=0.02)
+        finally:
+            runtime.close()
+
+    def test_wait_until_ready_enforces_deadline(self) -> None:
+        runtime = OpenCodeRuntime()
+        try:
+            runtime.start(self.executable, self.workspace)
+            with self.assertRaisesRegex(OpenCodeRuntimeError, "readiness deadline"):
+                runtime.wait_until_ready(timeout=0.05, poll_interval=0.01)
+        finally:
+            runtime.close()
+
+    def test_wait_until_ready_validates_time_limits(self) -> None:
+        runtime = OpenCodeRuntime()
+        for kwargs in (
+            {"timeout": True},
+            {"timeout": float("inf")},
+            {"timeout": 0.01},
+            {"poll_interval": 0},
+            {"poll_interval": 2},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                runtime.wait_until_ready(**kwargs)
+
     def test_output_buffers_are_bounded(self) -> None:
         self._write_executable(
             "import sys\n"

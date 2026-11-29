@@ -9,8 +9,11 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .opencode import OpenCodeError, OpenCodeHealth, OpenCodeHTTPClient
 
 
 class OpenCodeRuntimeError(Exception):
@@ -217,6 +220,64 @@ class OpenCodeRuntime:
                 stdout=stdout,
                 stderr=stderr,
             )
+
+    def wait_until_ready(
+        self,
+        *,
+        timeout: float = 10.0,
+        poll_interval: float = 0.1,
+    ) -> OpenCodeHealth:
+        """Wait for the authenticated OpenCode health endpoint or fail closed.
+
+        This verifies only that the expected local server API is responding.
+        It does not verify agent permissions, sandboxing, or provider readiness.
+        """
+        for value, label, minimum, maximum in (
+            (timeout, "readiness timeout", 0.05, 60.0),
+            (poll_interval, "readiness poll interval", 0.01, 1.0),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not minimum <= value <= maximum
+            ):
+                raise ValueError(
+                    f"OpenCode {label} must be between {minimum:g} and {maximum:g} seconds."
+                )
+
+        with self._lock:
+            process = self._process
+            port = self._port
+            password = self._password
+        if process is None or port is None or password is None:
+            raise OpenCodeRuntimeError("OpenCode runtime has not been started.")
+
+        deadline = time.monotonic() + float(timeout)
+        last_error: OpenCodeError | None = None
+        while True:
+            returncode = process.poll()
+            if returncode is not None:
+                raise OpenCodeRuntimeError(
+                    f"OpenCode server exited before becoming ready (exit code {returncode})."
+                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                detail = f" Last probe: {last_error}" if last_error is not None else ""
+                raise OpenCodeRuntimeError(
+                    "OpenCode server did not become healthy before the readiness deadline."
+                    + detail
+                )
+            try:
+                client = OpenCodeHTTPClient(
+                    port,
+                    password,
+                    timeout=min(0.5, remaining),
+                )
+                return client.health()
+            except OpenCodeError as exc:
+                last_error = exc
+            time.sleep(min(float(poll_interval), max(0.0, deadline - time.monotonic())))
 
     def connection_details(self) -> tuple[str, int, str]:
         """Return the loopback endpoint and per-process password to trusted adapter code."""
