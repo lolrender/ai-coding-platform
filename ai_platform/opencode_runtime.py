@@ -3,14 +3,12 @@ from __future__ import annotations
 import math
 import os
 import secrets
-import shutil
 import signal
 import socket
 import stat
 import subprocess
 import tempfile
 import threading
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -245,24 +243,25 @@ class OpenCodeRuntime:
     def stop(self) -> RuntimeSnapshot:
         with self._lock:
             process = self._process
-            if process is None:
-                raise OpenCodeRuntimeError("OpenCode runtime has not been started.")
-            if process.poll() is None:
+            grace = self.termination_grace_seconds
+        if process is None:
+            raise OpenCodeRuntimeError("OpenCode runtime has not been started.")
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
                 try:
-                    os.killpg(process.pid, signal.SIGTERM)
+                    os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                try:
-                    process.wait(timeout=self.termination_grace_seconds)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    process.wait(timeout=self.termination_grace_seconds)
-            for thread in self._threads:
-                thread.join(timeout=1)
-            return self.snapshot()
+                process.wait(timeout=grace)
+        for thread in self._threads:
+            thread.join(timeout=1)
+        return self.snapshot()
 
     def close(self) -> None:
         with self._lock:
