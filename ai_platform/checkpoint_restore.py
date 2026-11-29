@@ -194,7 +194,7 @@ class CheckpointRestoreService:
                 except FileNotFoundError:
                     os.close(fd)
                     return None, chain, "missing_parent"
-                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()\n                        or info.st_mode & (0o022 | stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)):
                     os.close(fd)
                     return None, chain, "unsafe_parent"
                 try:
@@ -281,7 +281,10 @@ class CheckpointRestoreService:
                     digest.update(chunk)
                     git_digest.update(chunk)
                     if chunks is not None:
-                        chunks.append(chunk)
+                        if total <= self.config.restore_max_file_bytes:
+                            chunks.append(chunk)
+                        else:
+                            chunks = None
                 after_fd = os.fstat(file_fd)
                 if _state_identity(after_fd) != _state_identity(before_fd) or total != before_fd.st_size:
                     raise AppError(409, "restore_path_changed", "An affected file changed while it was being inspected.", {"path": path})
@@ -342,13 +345,22 @@ class CheckpointRestoreService:
             new_text = new.decode("utf-8", "strict")
         except UnicodeDecodeError:
             return None, True
+        if old.count(b"\\n") + new.count(b"\\n") > 20_000:
+            raise AppError(413, "restore_diff_too_complex", "The selected file has too many lines for a bounded review preview.")
         lines = difflib.unified_diff(
             old_text.splitlines(keepends=True),
             new_text.splitlines(keepends=True),
             fromfile=f"current/{path}",
             tofile=f"checkpoint/{path}",
         )
-        return "".join(lines), False
+        parts: list[str] = []
+        total = 0
+        for line in lines:
+            total += len(line.encode("utf-8"))
+            if total > self.config.max_diff_bytes:
+                raise AppError(413, "restore_preview_too_large", "The complete restore diff exceeds the review limit; no truncated preview was created.")
+            parts.append(line)
+        return "".join(parts), False
 
     def _validate_path_list(self, value: object, label: str, *, required: bool) -> list[str]:
         if not isinstance(value, list) or (required and not value) or len(value) > self.config.restore_max_paths:
