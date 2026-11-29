@@ -1327,6 +1327,8 @@ Acceptance:
 
 ### M2 — Editor, Git, and checkpoints
 
+**Status:** Implementation and automated Python 3.14 regression acceptance complete; manual target-Chromebook acceptance remains.
+
 Deliverables:
 
 - Vendored CodeMirror 5 with pinned version, manifest, and license
