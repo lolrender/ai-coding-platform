@@ -163,11 +163,14 @@ class CheckpointRestoreService:
         }
 
     def _open_root(self, root: Path) -> int:
+        fd = -1
         try:
             fd = _open_absolute_directory(root, preserve_atime=True)
             opened = os.fstat(fd)
             path_info = os.lstat(root)
         except OSError as exc:
+            if fd >= 0:
+                os.close(fd)
             raise AppError(409, "restore_project_changed", "The registered project root cannot be opened safely.") from exc
         if (
             not stat.S_ISDIR(opened.st_mode)
@@ -560,6 +563,9 @@ class CheckpointRestoreService:
             if target is None:
                 if current.get("kind") == "absent":
                     return {"path": path, "status": "already_target", "action": "delete"}
+                current_again, _ = self._capture_path(root_fd, path, object_format, include_data=False)
+                if current_again != expected:
+                    raise AppError(409, "restore_path_stale", "An affected file changed immediately before deletion.", {"path": path})
                 os.unlink(name, dir_fd=parent_fd)
                 os.fsync(parent_fd)
                 if self._capture_path(root_fd, path, object_format)[0].get("kind") != "absent":
@@ -624,7 +630,11 @@ class CheckpointRestoreService:
         if confirm is not True:
             raise AppError(400, "restore_confirmation_required", "Explicit restore confirmation is required.")
         approved = self._validate_path_list(overwrite_conflicts, "overwrite_conflicts", required=False)
-        token_hash = hashlib.sha256(preview_token.encode("ascii", "strict")).hexdigest()
+        try:
+            token_bytes = preview_token.encode("ascii", "strict")
+        except UnicodeEncodeError as exc:
+            raise AppError(400, "restore_invalid_token", "A valid restore preview token is required.") from exc
+        token_hash = hashlib.sha256(token_bytes).hexdigest()
         with self._lock_for(project_id):
             with self.database.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
