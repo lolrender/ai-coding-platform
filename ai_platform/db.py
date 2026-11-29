@@ -255,9 +255,7 @@ class Database:
                 expires_at REAL NOT NULL,
                 state TEXT NOT NULL CHECK(state IN ('pending', 'executing', 'consumed', 'expired', 'failed')),
                 payload_json TEXT NOT NULL,
-                result_json TEXT,
-                FOREIGN KEY(checkpoint_id, project_id)
-                    REFERENCES checkpoints(id, project_id) ON DELETE RESTRICT
+                result_json TEXT
             )"""
         )
         connection.execute(
