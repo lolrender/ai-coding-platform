@@ -632,6 +632,7 @@ class CheckpointRestoreService:
                     "paths": path_rows,
                 }
                 with self.database.connect() as connection:
+                    connection.execute("BEGIN IMMEDIATE")
                     now = time.time()
                     connection.execute(
                         "UPDATE checkpoint_restore_previews SET state = 'expired' WHERE state = 'pending' AND expires_at <= ?",
@@ -645,6 +646,18 @@ class CheckpointRestoreService:
                         "DELETE FROM checkpoint_restore_previews WHERE state IN ('consumed', 'failed', 'expired') AND expires_at < ?",
                         (now - 86400,),
                     )
+                    pending = connection.execute(
+                        """SELECT
+                               COUNT(*) AS total_count,
+                               COALESCE(SUM(CASE WHEN project_id = ? THEN 1 ELSE 0 END), 0) AS project_count
+                           FROM checkpoint_restore_previews
+                           WHERE state IN ('pending', 'executing') AND expires_at > ?""",
+                        (project_id, now),
+                    ).fetchone()
+                    if pending["project_count"] >= self.config.restore_max_pending_previews_per_project:
+                        raise AppError(429, "restore_preview_project_limit", "This project has too many pending restore previews.")
+                    if pending["total_count"] >= self.config.restore_max_pending_previews_total:
+                        raise AppError(429, "restore_preview_limit", "The platform has too many pending restore previews.")
                     connection.execute(
                         """INSERT INTO checkpoint_restore_previews (
                             id, token_sha256, project_id, checkpoint_id, created_at,
