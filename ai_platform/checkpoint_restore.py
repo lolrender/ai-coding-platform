@@ -751,7 +751,10 @@ class CheckpointRestoreService:
                         "SELECT status FROM checkpoints WHERE id = ? AND project_id = ?",
                         (recovery_id, project_id),
                     ).fetchone()
-                    recovery_available = checkpoint is not None and checkpoint["status"] == "complete"
+                    recovery_available = (
+                        checkpoint is not None and checkpoint["status"] == "complete"
+                        and result.get("recovery_checkpoint_available", True) is not False
+                    )
                 results.append({
                     "preview_id": row["id"],
                     "checkpoint_id": row["checkpoint_id"],
