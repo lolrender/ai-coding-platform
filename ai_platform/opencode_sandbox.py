@@ -111,7 +111,7 @@ def build_filesystem_sandbox_command(
         "--ro-bind", "/usr", "/usr",
         "--symlink", "usr/bin", "/bin",
         "--symlink", "usr/lib", "/lib",
-        "--symlink", "usr/lib", "/lib64",
+        "--symlink", "usr/lib64", "/lib64",
         "--dir", "/etc",
         "--dir", "/etc/ssl",
         "--dir", "/etc/ssl/certs",
