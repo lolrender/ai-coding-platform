@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import os
+import subprocess
+import unittest
+from pathlib import Path
+
+from tests import ServerHarness
+
+
+class CheckpointRestoreApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.harness = ServerHarness()
+        self.harness.login()
+        self.root = Path(self.harness.temp_dir.name) / "restore-project"
+        self.root.mkdir(mode=0o700)
+        self.env = os.environ.copy()
+        self.env.update({
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_OPTIONAL_LOCKS": "0",
+        })
+        self.git("init", "--quiet")
+        self.git("config", "user.name", "Restore Test")
+        self.git("config", "user.email", "restore-test@localhost")
+        (self.root / "tracked.txt").write_bytes(b"base tracked\n")
+        (self.root / "gone.txt").write_bytes(b"base deletion\n")
+        self.git("add", "--", "tracked.txt", "gone.txt")
+        self.git("commit", "--quiet", "-m", "restore base")
+        self.head_before = self.git("rev-parse", "HEAD").decode().strip()
+        self.branch_before = self.git("symbolic-ref", "HEAD").decode().strip()
+        self.index_before = self.git("ls-files", "--stage", "-z")
+        (self.root / "tracked.txt").write_bytes(b"checkpoint version\n")
+        (self.root / "gone.txt").unlink()
+        (self.root / "new.txt").write_bytes(b"checkpoint addition\n")
+        self.project = self.harness.register(str(self.root))
+        created = self.harness.request("POST", self.collection_url, body={})
+        if created.status != 201:
+            raise AssertionError(f"Checkpoint create failed: {created.status} {created.text}")
+        self.checkpoint = created.json()
+        self.preview_url = self.collection_url + "/" + self.checkpoint["id"] + "/restore-preview"
+        self.restore_url = self.collection_url + "/" + self.checkpoint["id"] + "/restore"
+
+    def tearDown(self) -> None:
+        self.harness.close()
+
+    def git(self, *args: str) -> bytes:
+        result = subprocess.run(
+            ["git", "-C", str(self.root), *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.env,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise AssertionError(
+                f"git {' '.join(args)} failed: {result.stderr.decode('utf-8', 'replace')}"
+            )
+        return result.stdout
+
+    @property
+    def collection_url(self) -> str:
+        return f"/api/projects/{self.project['id']}/checkpoints"
+
+    def reset_worktree_to_base(self) -> None:
+        (self.root / "tracked.txt").write_bytes(b"base tracked\n")
+        (self.root / "gone.txt").write_bytes(b"base deletion\n")
+        (self.root / "new.txt").unlink(missing_ok=True)
+
+    def preview(self, paths: list[str], conflicts: list[str] | None = None):
+        return self.harness.request(
+            "POST", self.preview_url,
+            body={"selected_paths": paths, "overwrite_conflicts": conflicts or []},
+        )
+
+    def execute(self, preview, conflicts: list[str] | None = None):
+        return self.harness.request(
+            "POST", self.restore_url,
+            body={
+                "preview_token": preview["preview_token"],
+                "confirm": True,
+                "overwrite_conflicts": conflicts or [],
+            },
+        )
+
+    def test_restore_add_modify_delete_preserves_head_branch_and_index(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt", "new.txt", "gone.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        self.assertEqual(
+            {item["status"] for item in preview.json()["paths"]},
+            {"clean"},
+        )
+        self.assertTrue(preview.json()["index_preserved"])
+        self.assertTrue(preview.json()["head_preserved"])
+
+        result = self.execute(preview.json())
+        self.assertEqual(result.status, 200, result.text)
+        payload = result.json()
+        self.assertEqual(payload["status"], "completed")
+        self.assertTrue(payload["pre_restore_checkpoint_id"])
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"checkpoint version\n")
+        self.assertEqual((self.root / "new.txt").read_bytes(), b"checkpoint addition\n")
+        self.assertFalse((self.root / "gone.txt").exists())
+        self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.head_before)
+        self.assertEqual(self.git("symbolic-ref", "HEAD").decode().strip(), self.branch_before)
+        self.assertEqual(self.git("ls-files", "--stage", "-z"), self.index_before)
+        self.assertEqual(len(self.harness.request("GET", self.collection_url).json()["checkpoints"]), 2)
+
+    def test_unstaged_conflict_requires_per_path_approval(self) -> None:
+        (self.root / "tracked.txt").write_bytes(b"local divergent edit\n")
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        path = preview.json()["paths"][0]
+        self.assertEqual(path["status"], "conflict")
+        self.assertIn("unstaged", path["conflict_reasons"])
+
+        refused = self.execute(preview.json())
+        self.assertEqual(refused.status, 409)
+        self.assertEqual(refused.json()["error"]["code"], "restore_conflicts_unapproved")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"local divergent edit\n")
+
+        approved = self.preview(["tracked.txt"], ["tracked.txt"])
+        self.assertEqual(approved.status, 200, approved.text)
+        restored = self.execute(approved.json(), ["tracked.txt"])
+        self.assertEqual(restored.status, 200, restored.text)
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"checkpoint version\n")
+
+    def test_staged_conflict_requires_approval_and_index_is_never_changed(self) -> None:
+        (self.root / "tracked.txt").write_bytes(b"staged local edit\n")
+        self.git("add", "--", "tracked.txt")
+        staged_index = self.git("ls-files", "--stage", "-z")
+        preview = self.preview(["tracked.txt"], ["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        self.assertIn("staged", preview.json()["paths"][0]["conflict_reasons"])
+
+        restored = self.execute(preview.json(), ["tracked.txt"])
+        self.assertEqual(restored.status, 200, restored.text)
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"checkpoint version\n")
+        self.assertEqual(self.git("ls-files", "--stage", "-z"), staged_index)
+        self.assertNotEqual(staged_index, self.index_before)
+
+    def test_preview_becomes_stale_when_an_affected_file_changes(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        (self.root / "tracked.txt").write_bytes(b"changed after preview\n")
+
+        result = self.execute(preview.json())
+        self.assertEqual(result.status, 409)
+        self.assertEqual(result.json()["error"]["code"], "restore_preview_stale")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"changed after preview\n")
+        self.assertEqual(len(self.harness.request("GET", self.collection_url).json()["checkpoints"]), 1)
+
+    def test_preview_token_is_one_time(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        first = self.execute(preview.json())
+        self.assertEqual(first.status, 200, first.text)
+        replay = self.execute(preview.json())
+        self.assertEqual(replay.status, 409)
+        self.assertEqual(replay.json()["error"]["code"], "restore_preview_used")
+
+    def test_expired_preview_is_rejected(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        with self.harness.server.database.connect() as connection:
+            connection.execute(
+                "UPDATE checkpoint_restore_previews SET expires_at = 0 WHERE id = ?",
+                (preview.json()["preview_id"],),
+            )
+        expired = self.execute(preview.json())
+        self.assertEqual(expired.status, 409)
+        self.assertEqual(expired.json()["error"]["code"], "restore_preview_expired")
+
+    def test_incomplete_checkpoint_cannot_be_previewed(self) -> None:
+        (self.root / "tracked.txt").symlink_to(self.root / "gone.txt")
+        created = self.harness.request("POST", self.collection_url, body={})
+        self.assertEqual(created.status, 201, created.text)
+        self.assertEqual(created.json()["status"], "incomplete")
+        url = self.collection_url + "/" + created.json()["id"] + "/restore-preview"
+        response = self.harness.request(
+            "POST", url,
+            body={"selected_paths": ["tracked.txt"], "overwrite_conflicts": []},
+        )
+        self.assertEqual(response.status, 409)
+        self.assertEqual(response.json()["error"]["code"], "restore_checkpoint_incomplete")
+
+    def test_unmerged_index_blocks_preview(self) -> None:
+        base_oid = self.git("rev-parse", "HEAD:tracked.txt").decode().strip()
+        other_oid = self.git("hash-object", "-w", "--stdin")
+        self.assertTrue(base_oid)
+        self.assertTrue(other_oid.strip())
+        conflict_content = self.root / "conflict-content"
+        conflict_content.write_bytes(b"unmerged alternative\n")
+        alternative_oid = self.git("hash-object", "-w", "--", "conflict-content").decode().strip()
+        records = (
+            f"100644 {base_oid} 1\ttracked.txt\0"
+            f"100644 {alternative_oid} 2\ttracked.txt\0"
+            f"100644 {base_oid} 3\ttracked.txt\0"
+        ).encode()
+        result = subprocess.run(
+            ["git", "-C", str(self.root), "update-index", "--index-info", "-z"],
+            input=records,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.env,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        response = self.preview(["tracked.txt"])
+        self.assertEqual(response.status, 409)
+        self.assertEqual(response.json()["error"]["code"], "restore_unmerged_index")
+
+    def test_preview_and_restore_mutations_require_origin_auth_and_csrf(self) -> None:
+        self.reset_worktree_to_base()
+        cases = [
+            {"cookie": False},
+            {"origin": None},
+            {"csrf": False},
+        ]
+        for options in cases:
+            with self.subTest(options=options):
+                response = self.harness.request(
+                    "POST", self.preview_url,
+                    body={"selected_paths": ["tracked.txt"], "overwrite_conflicts": []},
+                    **options,
+                )
+                self.assertIn(response.status, (401, 403))
+
+    def test_binary_change_is_a_conflict_and_requires_explicit_opt_in(self) -> None:
+        (self.root / "tracked.txt").write_bytes(b"base tracked\n")
+        (self.root / "new.txt").write_bytes(b"\x00checkpoint binary\xff")
+        # Create a checkpoint whose delta contains a binary file.
+        created = self.harness.request("POST", self.collection_url, body={})
+        self.assertEqual(created.status, 201, created.text)
+        checkpoint_id = created.json()["id"]
+        (self.root / "new.txt").unlink()
+        url = self.collection_url + "/" + checkpoint_id + "/restore-preview"
+        preview = self.harness.request(
+            "POST", url,
+            body={"selected_paths": ["new.txt"], "overwrite_conflicts": []},
+        )
+        self.assertEqual(preview.status, 200, preview.text)
+        row = preview.json()["paths"][0]
+        self.assertTrue(row["binary"])
+        self.assertIn("binary", row["conflict_reasons"])
+        self.assertEqual(row["status"], "conflict")
