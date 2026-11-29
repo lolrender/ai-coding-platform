@@ -328,7 +328,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
 
     def test_oversized_diff_refuses_preview_without_truncation(self) -> None:
         self.reset_worktree_to_base()
-        (self.root / "tracked.txt").write_text("".join(f"line {index}\\n" for index in range(100)), encoding="utf-8")
+        (self.root / "tracked.txt").write_text("".join(f"line {index}\n" for index in range(100)), encoding="utf-8")
         service = self.harness.server.checkpoint_restore
         service.config = replace(service.config, max_diff_bytes=64)
 
