@@ -638,10 +638,28 @@ class CheckpointRestoreService:
                         "UPDATE checkpoint_restore_previews SET state = 'expired' WHERE state = 'pending' AND expires_at <= ?",
                         (now,),
                     )
+                    cutoff = now - 86400
                     connection.execute(
-                        "DELETE FROM checkpoint_restore_previews WHERE state IN ('consumed', 'failed', 'expired') AND expires_at < ?",
-                        (now - 86400,),
+                        "DELETE FROM checkpoint_restore_previews WHERE state IN ('consumed', 'expired') AND expires_at < ?",
+                        (cutoff,),
                     )
+                    old_failures = connection.execute(
+                        "SELECT id, result_json FROM checkpoint_restore_previews WHERE state = 'failed' AND expires_at < ?",
+                        (cutoff,),
+                    ).fetchall()
+                    for failed_row in old_failures:
+                        try:
+                            failed_result = json.loads(failed_row["result_json"]) if failed_row["result_json"] else {}
+                        except (TypeError, json.JSONDecodeError):
+                            failed_result = {}
+                        if not isinstance(failed_result, dict):
+                            failed_result = {}
+                        # Keep every failed operation that may need a recovery checkpoint.
+                        if not failed_result.get("pre_restore_checkpoint_id") and not failed_result.get("files_may_have_changed"):
+                            connection.execute(
+                                "DELETE FROM checkpoint_restore_previews WHERE id = ? AND state = 'failed'",
+                                (failed_row["id"],),
+                            )
                     pending = connection.execute(
                         """SELECT
                                COUNT(*) AS total_count,
