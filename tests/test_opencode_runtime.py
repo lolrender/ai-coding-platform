@@ -59,7 +59,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             self.assertEqual(Path(payload["config"]).parent, isolated_root)
             self.assertEqual(Path(payload["data"]).parent, isolated_root)
             self.assertEqual(Path(payload["state"]).parent, isolated_root)
-            self.assertEqual(payload["password"], password)
+            self.assertEqual(payload["password"], "[REDACTED]")
             self.assertFalse(payload["api_key_present"])
             with self.assertRaises(OpenCodeRuntimeError):
                 runtime.connection_details()
