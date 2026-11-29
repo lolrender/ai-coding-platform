@@ -877,6 +877,17 @@ class CheckpointService:
         if _ID.fullmatch(checkpoint_id) is None:
             raise AppError(404, "checkpoint_not_found", "The requested checkpoint was not found.")
         project = self.projects.require(project_id)
+        root = Path(project.path)
+        try:
+            if root.resolve(strict=True).as_posix() != project.path:
+                raise AppError(409, "checkpoint_project_changed", "The registered project path is no longer canonical.")
+        except OSError as exc:
+            raise AppError(409, "checkpoint_project_changed", "The registered project root is unavailable.") from exc
+        root_fd, _root_signature = self._open_root(root)
+        os.close(root_fd)
+        classification = git_service.classify_repo(self.runner, root)
+        if not classification.get("available"):
+            raise AppError(409, "checkpoint_repository_unsupported", "The checkpoint repository is no longer supported.", {"reason": classification.get("reason")})
         with self.database.connect() as connection:
             row = connection.execute(
                 """SELECT id, project_id, ref_name, status, created_at, base_commit_sha,
@@ -923,7 +934,6 @@ class CheckpointService:
         if any(manifest.get(key) != value for key, value in expected_manifest.items()):
             raise AppError(409, "checkpoint_metadata_invalid", "Checkpoint metadata does not match its manifest.")
 
-        root = Path(project.path)
         ref_result = self.runner.run(root, ["rev-parse", "--verify", "--quiet", expected_ref])
         if (
             ref_result.returncode != 0
