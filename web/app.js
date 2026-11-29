@@ -979,6 +979,13 @@ function renderRestoreSelection(preview) {
     selectLabel.append(select, title);
     item.append(selectLabel);
 
+    if (row.index_effect) {
+      const indexNote = document.createElement("p");
+      indexNote.className = "restore-path-meta";
+      indexNote.textContent = `Git index consequence: ${row.index_effect}`;
+      item.append(indexNote);
+    }
+
     if (row.conflict) {
       const approveLabel = document.createElement("label");
       approveLabel.className = "restore-choice";
@@ -1116,6 +1123,12 @@ async function confirmCheckpointRestore() {
       const li = document.createElement("li");
       li.textContent = `${row.path || "Repository"} · ${row.status}${row.reason ? ` · ${Array.isArray(row.reason) ? row.reason.join(", ") : row.reason}` : ""}`;
       el.restoreResultList.append(li);
+      if (row.index_effect) {
+        const note = document.createElement("p");
+        note.className = "restore-path-meta";
+        note.textContent = `Git index consequence: ${row.index_effect}`;
+        el.restoreResultList.append(note);
+      }
     }
     el.restoreStatus.textContent = `Restore result: ${result.status}. HEAD preserved: ${result.head_preserved}. Index preserved: ${result.index_preserved}.`;
     el.restoreConfirmButton.disabled = true;
