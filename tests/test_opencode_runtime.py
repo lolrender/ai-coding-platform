@@ -101,18 +101,18 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         child_pid_file = self.root / "child.pid"
         child_pid_path = repr(str(child_pid_file))
         parent_source = (
-            "import os, signal, sys, time\\n"
-            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\\n"
-            "child = os.fork()\\n"
-            "if child == 0:\\n"
-            "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n"
+            "import os, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+            "child = os.fork()\n"
+            "if child == 0:\n"
+            "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
             "    with open(" + child_pid_path + ", 'w') as stream: "
-            "stream.write(str(os.getpid()))\\n"
-            "    time.sleep(60)\\n"
-            "    os._exit(0)\\n"
+            "stream.write(str(os.getpid()))\n"
+            "    time.sleep(60)\n"
+            "    os._exit(0)\n"
             "while not os.path.exists(" + child_pid_path + "): "
-            "time.sleep(0.01)\\n"
-            "time.sleep(60)\\n"
+            "time.sleep(0.01)\n"
+            "time.sleep(60)\n"
         )
         self._write_executable(parent_source)
         runtime = OpenCodeRuntime(termination_grace_seconds=0.1)
