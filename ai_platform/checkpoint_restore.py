@@ -217,13 +217,17 @@ class CheckpointRestoreService:
         if branch_result.truncated or branch_result.returncode not in (0, 1):
             raise AppError(409, "restore_git_state_unavailable", "The current branch could not be verified.")
         branch = branch_result.stdout.decode("utf-8", "strict").strip() if branch_result.returncode == 0 else None
+        index_signature_before = self._index_file_signature(root)
         index_bytes = self._git(root, ["ls-files", "--stage", "-z"])
         index_debug = self._git(root, ["ls-files", "--debug", "-z"])
+        index_signature_after = self._index_file_signature(root)
+        if index_signature_before != index_signature_after:
+            raise AppError(409, "restore_git_state_unavailable", "The Git index changed while its preview fingerprint was being captured.")
         index_fingerprint = hashlib.sha256(
             len(index_bytes).to_bytes(8, "big") + index_bytes
             + len(index_debug).to_bytes(8, "big") + index_debug
         ).hexdigest()
-        index_file_signature = self._index_file_signature(root)
+        index_file_signature = index_signature_after
         index: dict[str, dict[str, str]] = {}
         unmerged: list[str] = []
         for record in index_bytes.split(b"\0"):
@@ -1138,22 +1142,22 @@ class CheckpointRestoreService:
                 root = Path(project.path)
                 if root.resolve(strict=True).as_posix() != project.path:
                     raise AppError(409, "restore_project_changed", "The registered project root is no longer canonical.")
-                repo_before = self._repository_state(root, payload["object_format"])
-                if repo_before["unmerged"]:
-                    raise AppError(409, "restore_unmerged_index", "Resolve all unmerged Git index entries before restoring.", {"paths": repo_before["unmerged"][:100]})
-                if (
-                    repo_before["head"] != payload["head"]
-                    or repo_before["branch"] != payload["branch"]
-                    or repo_before["index_sha256"] != payload["index_sha256"]
-                    or repo_before["index_file_signature"] != payload["index_file_signature"]
-                ):
-                    raise AppError(409, "restore_preview_stale", "HEAD, branch, or Git index changed after preview; create a new preview.")
                 root_fd = self._open_root(root)
                 try:
                     root_identity = payload.get("root_identity")
                     if not isinstance(root_identity, dict):
                         raise AppError(409, "restore_preview_corrupt", "The preview does not contain a valid project-root identity.")
                     self._verify_root_identity(root, root_fd, root_identity)
+                    repo_before = self._repository_state(root, payload["object_format"])
+                    if repo_before["unmerged"]:
+                        raise AppError(409, "restore_unmerged_index", "Resolve all unmerged Git index entries before restoring.", {"paths": repo_before["unmerged"][:100]})
+                    if (
+                        repo_before["head"] != payload["head"]
+                        or repo_before["branch"] != payload["branch"]
+                        or repo_before["index_sha256"] != payload["index_sha256"]
+                        or repo_before["index_file_signature"] != payload["index_file_signature"]
+                    ):
+                        raise AppError(409, "restore_preview_stale", "HEAD, branch, or Git index changed after preview; create a new preview.")
                     for path, expected in payload["path_fingerprints"].items():
                         actual, _ = self._capture_path(root_fd, path, payload["object_format"])
                         if actual != expected:
