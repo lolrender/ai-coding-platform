@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
+from dataclasses import replace
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -251,6 +252,16 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         replay = self.execute(preview.json())
         self.assertEqual(replay.status, 409)
         self.assertEqual(replay.json()["error"]["code"], "restore_preview_used")
+
+    def test_pending_preview_ledger_is_bounded_per_project(self) -> None:
+        self.reset_worktree_to_base()
+        service = self.harness.server.checkpoint_restore
+        service.config = replace(service.config, restore_max_pending_previews_per_project=1)
+        first = self.preview(["tracked.txt"])
+        self.assertEqual(first.status, 200, first.text)
+        second = self.preview(["new.txt"])
+        self.assertEqual(second.status, 429, second.text)
+        self.assertEqual(second.json()["error"]["code"], "restore_preview_project_limit")
 
     def test_expired_preview_is_rejected(self) -> None:
         self.reset_worktree_to_base()
