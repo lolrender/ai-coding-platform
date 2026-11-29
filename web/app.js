@@ -124,7 +124,16 @@ function setStatus(text, kind) {
 
 function showError(error) {
   const code = error instanceof ApiError && error.code ? ` (${error.code})` : "";
-  el.errorBanner.textContent = `${error.message}${code}`;
+  const details = error instanceof ApiError && error.details ? error.details : {};
+  const affected = [
+    ...(Array.isArray(details.uncovered_paths) ? details.uncovered_paths : []),
+    ...(Array.isArray(details.mismatched_paths) ? details.mismatched_paths : []),
+    ...(Array.isArray(details.paths) ? details.paths : []),
+  ];
+  const pathNote = affected.length
+    ? ` Affected paths: ${affected.slice(0, 8).join(", ")}${affected.length > 8 ? ", …" : ""}.`
+    : "";
+  el.errorBanner.textContent = `${error.message}${code}${pathNote}`;
   el.errorBanner.hidden = false;
 }
 
