@@ -360,11 +360,14 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         nested = self.root / "nested" / "deep"
         nested.mkdir(parents=True)
         target = nested / "restored.txt"
+        sibling = nested / "sibling.txt"
         target.write_bytes(b"nested checkpoint content\\n")
+        sibling.write_bytes(b"second nested file\\n")
         created = self.harness.request("POST", self.collection_url, body={})
         self.assertEqual(created.status, 201, created.text)
         checkpoint_id = created.json()["id"]
         target.unlink()
+        sibling.unlink()
         nested.rmdir()
         nested.parent.rmdir()
 
@@ -372,10 +375,10 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         restore_url = self.collection_url + "/" + checkpoint_id + "/restore"
         preview = self.harness.request(
             "POST", preview_url,
-            body={"selected_paths": ["nested/deep/restored.txt"], "overwrite_conflicts": []},
+            body={"selected_paths": ["nested/deep/restored.txt", "nested/deep/sibling.txt"], "overwrite_conflicts": []},
         )
         self.assertEqual(preview.status, 200, preview.text)
-        self.assertEqual(preview.json()["paths"][0]["status"], "clean")
+        self.assertEqual({row["status"] for row in preview.json()["paths"]}, {"clean"})
         restored = self.harness.request(
             "POST", restore_url,
             body={
@@ -387,6 +390,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(restored.status, 200, restored.text)
         self.assertEqual(restored.json()["status"], "completed")
         self.assertEqual(target.read_bytes(), b"nested checkpoint content\\n")
+        self.assertEqual(sibling.read_bytes(), b"second nested file\\n")
 
     def test_failed_temp_write_cleans_restore_temporary_file(self) -> None:
         self.reset_worktree_to_base()
