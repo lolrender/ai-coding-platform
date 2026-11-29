@@ -1,0 +1,61 @@
+# Repository Guide for Coding Agents
+
+## Project purpose
+A local-first AI-assisted coding platform. The current application provides a loopback web UI for project registration, file browsing/editing, Git status/history/diff, task/run persistence, and disposable workspaces with review/apply/recovery backend logic.
+
+## Runtime and constraints
+- Python 3.14+; standard library only. Do not add runtime dependencies or a frontend build step without an explicit design decision.
+- Frontend is vanilla HTML, CSS, and ES modules. CodeMirror is vendored under `web/vendor/codemirror/`; preserve its license and manifest.
+- SQLite persistence; HTTP JSON APIs and server-sent events.
+- Target hardware is a low-memory Chromebook. Keep memory, CPU, disk, and startup costs modest.
+- The app is local-first and loopback-only. Do not broaden network exposure.
+
+## Architecture
+- `ai_platform/__main__.py`: process entry point and startup.
+- `ai_platform/config.py`: runtime configuration and limits.
+- `ai_platform/http_server.py`: HTTP server, route dispatch, auth/CSRF/origin checks, response handling, and service wiring.
+- `ai_platform/db.py`, `projects.py`, `tasks.py`, `events.py`: persistence and project/task/event domain services.
+- `ai_platform/files.py`: safe project file operations.
+- `ai_platform/git_service.py`: bounded, controlled Git inspection operations.
+- `ai_platform/workspaces.py`: copied per-run workspaces, baseline/change review, guarded apply, recovery journal inspection/finalization, and discard.
+- `ai_platform/agents.py`: provider-neutral contracts and fake/test adapter. It is not permission to execute a real provider.
+- `web/`: browser UI, API client, styles, and vendored editor assets.
+- `tests/`: unittest suite; keep regression tests alongside the behavior they cover.
+
+## Current implementation state
+- M1 local foundation is present.
+- Task/run persistence and provider-neutral agent contracts are present; the fake adapter is a test aid, not a real coding agent.
+- Workspace backend includes create, review, apply, recovery inspection/finalization, and discard operations.
+- `create_server()` wires `WorkspaceService`. The HTTP server currently exposes authenticated GET routes for workspace metadata, changes, and recovery inspection. Do not assume create/review/apply/finalize/discard are exposed over HTTP; inspect route dispatch before extending it.
+- The frontend is still an M1-style local editor. Task/run and workspace workflows are not yet a complete user-facing agent experience.
+- Real provider execution is **NO-GO**. Network isolation, listener containment, credential isolation, process supervision/cancellation, and fail-closed resource controls have not been independently proven. Keep real provider execution disabled. Never fall back to unrestricted host networking or pass secrets to an agent.
+
+## Safety and implementation rules
+- Preserve existing work. Never use destructive resets, broad clean commands, force pushes, or overwrite user changes.
+- Inspect the current code and tests before editing. Treat documentation as potentially stale; source and tests determine actual behavior.
+- Keep filesystem operations descriptor-relative/no-follow where the existing service uses that pattern. Reject traversal, symlink escapes, special files, and ambiguous states. Do not weaken validation to make tests pass.
+- Workspace apply is multi-file and not globally atomic. Keep recovery evidence; never automatically restore backups over files that may have changed.
+- Keep provider IDs/session metadata optional and provider-neutral in core task/run models.
+- Keep HTTP handlers thin: validation and transport at the boundary, business logic in services.
+- Preserve authentication, CSRF, Origin checks, request-size limits, rate/timeout assumptions, and security headers. Add tests for every route and failure path.
+- Do not claim a security guarantee without an explicit test or environmental proof.
+- Avoid adding generated audit/report documents to the repository. Keep concise, actionable engineering guidance instead.
+
+## Tests and checks
+Run focused tests first, then the full suite when practical:
+```sh
+python3 -m unittest tests.test_workspaces tests.test_http -v
+python3 -m unittest discover -s tests -v
+python3 -m compileall ai_platform tests
+git diff --check
+git status --short
+```
+Use `GIT_PAGER=cat` or `GIT_PAGER=cat git ...` on minimal systems where `less` is unavailable. The full suite can take around 1–2 minutes on the target Chromebook; avoid unnecessary parallel test runs.
+
+## Working method
+1. Read the relevant implementation, tests, and retained design/plan documents.
+2. State the exact scope and files to change before broad work.
+3. Make the smallest coherent change; preserve unrelated modifications.
+4. Add or update regression tests.
+5. Run focused checks, then the full suite if feasible.
+6. Report changed files, test results, limitations, and anything not verified. Stop at milestone boundaries for review.
