@@ -620,8 +620,14 @@ class CheckpointService:
             ref_name = f"refs/ai-platform/checkpoints/{project_id}/{checkpoint_id}"
             created_at = _utc_now()
             ref_created = False
+            spool_temp: tempfile.TemporaryDirectory[str] | None = None
             try:
                 object_format = self._run(canonical, ["rev-parse", "--show-object-format"]).decode("ascii").strip()
+                spool_temp = tempfile.TemporaryDirectory(
+                    prefix="checkpoint-",
+                    dir=Path(self.config.data_dir) / "tmp",
+                )
+                spool_directory = Path(spool_temp.name)
                 if object_format not in ("sha1", "sha256"):
                     raise AppError(409, "checkpoint_object_format_unsupported", "The repository uses an unsupported Git object format.")
                 state_before = self._capture_state(canonical, object_format)
@@ -645,7 +651,7 @@ class CheckpointService:
                         raise AppError(413, "checkpoint_byte_limit", "The project exceeds the checkpoint byte limit.")
                     try:
                         hashed = self._read_and_hash_file(
-                            canonical, root_fd, item, directories, object_format
+                            root_fd, item, directories, spool_directory, len(prepared)
                         )
                     except AppError as exc:
                         if exc.code == "checkpoint_file_unsupported":
@@ -663,6 +669,7 @@ class CheckpointService:
                     if state_before[key] != state_after[key]:
                         raise AppError(409, "checkpoint_repository_changed", "HEAD, the branch, or the Git index changed during checkpoint creation.")
 
+                self._hash_blob_objects(canonical, prepared, object_format)
                 target_tree = self._build_tree(canonical, prepared, object_format)
                 timestamp = int(datetime.now(timezone.utc).timestamp())
                 commit_args = ["commit-tree", target_tree]
@@ -772,6 +779,8 @@ class CheckpointService:
                         ) from cleanup_error
                 raise
             finally:
+                if spool_temp is not None:
+                    spool_temp.cleanup()
                 os.close(root_fd)
 
     def list(self, project_id: str) -> list[dict[str, Any]]:
