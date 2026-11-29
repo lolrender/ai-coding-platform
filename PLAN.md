@@ -1619,15 +1619,28 @@ Mitigation:
 
 ### 13.2 OpenCode v1/v2 drift
 
-Risk: Installed v1.19.4 API differs from v2 or future docs.
+Risk: The recorded v1.19.4 install is now a legacy target. Upstream states that v1 receives critical fixes only, while v2 is a separate, actively developed implementation. Current online API docs may describe v2 and must not be assumed to match the installed v1 server.
 
 Mitigation:
 
-- Pin v1.19.x.
-- Probe `/global/health`.
-- Use the installed OpenAPI spec.
-- Disable unsupported features.
+- Keep the recorded v1 target only until an explicit version decision is made; do not silently migrate the user's installation.
+- Before live smoke testing, choose and pin an exact supported v1 patch or approve a deliberate v2 adapter migration.
+- Probe /global/health and retrieve the installed server's /doc OpenAPI specification.
+- Contract-test the exact endpoints and schemas used by the adapter.
+- Disable unsupported features and fail closed on version or schema mismatch.
 - Do not auto-upgrade.
+
+### 13.3 OpenCode is not a security sandbox
+
+Risk: OpenCode's own threat model says its agent is not sandboxed; its permission prompts are a user-experience control, not a security boundary. Agent tools can execute shell commands, access files, and use the web.
+
+Mitigation:
+
+- Never treat OpenCode permissions as process isolation.
+- Keep live execution disabled until the platform independently contains project filesystem access, credential access, child processes, network listeners, and resource use.
+- Require a startup probe for every isolation primitive and fail closed if any required primitive is unavailable.
+- Keep protocol fixtures and disabled-by-default adapter development separate from live provider execution.
+- Record the isolation design and test evidence in the M3 verification record.
 
 ### 13.3 Claude authentication and policy constraints
 
