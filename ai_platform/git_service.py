@@ -2047,9 +2047,9 @@ def _parse_status_porcelain_v2(output: bytes) -> dict[str, Any]:
             submodule = False
             unmerged = False
         elif kind in (b"1", b"2", b"u"):
-            maxsplit = 9 if kind in (b"2", b"u") else 8
+            maxsplit = 10 if kind == b"u" else 9 if kind == b"2" else 8
             fields = record.split(b" ", maxsplit)
-            expected_fields = 10 if kind in (b"2", b"u") else 9
+            expected_fields = 11 if kind == b"u" else 10 if kind == b"2" else 9
             if len(fields) != expected_fields or fields[0] != kind:
                 unsupported += 1
                 index += 1
