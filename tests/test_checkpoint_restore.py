@@ -85,6 +85,14 @@ class CheckpointRestoreApiTests(unittest.TestCase):
             },
         )
 
+    def test_empty_selection_discovers_the_complete_delta(self) -> None:
+        preview = self.preview([])
+        self.assertEqual(preview.status, 200, preview.text)
+        self.assertEqual(
+            {row["path"] for row in preview.json()["paths"]},
+            {"tracked.txt", "new.txt", "gone.txt"},
+        )
+
     def test_restore_add_modify_delete_preserves_head_branch_and_index(self) -> None:
         self.reset_worktree_to_base()
         preview = self.preview(["tracked.txt", "new.txt", "gone.txt"])
