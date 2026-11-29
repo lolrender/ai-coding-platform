@@ -42,5 +42,10 @@ jobs:
       - name: Compile application and tests
         run: python -m compileall -q ai_platform tests
 
+      - name: Check browser module syntax
+        run: |
+          node --check --input-type=module < web/app.js
+          node --check --input-type=module < web/task-panel.js
+
       - name: Run complete test suite
         run: python -m unittest discover -s tests -v
