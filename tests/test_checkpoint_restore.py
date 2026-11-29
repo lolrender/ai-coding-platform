@@ -500,11 +500,12 @@ class CheckpointRestoreApiTests(unittest.TestCase):
                 "confirm": True,
                 "overwrite_conflicts": [],
             },
+            timeout=30.0,
         )
         self.assertEqual(restored.status, 200, restored.text)
         self.assertEqual(restored.json()["status"], "completed")
-        self.assertEqual(target.read_bytes(), b"nested checkpoint content\\n")
-        self.assertEqual(sibling.read_bytes(), b"second nested file\\n")
+        self.assertEqual(target.read_bytes(), b"nested checkpoint content\n")
+        self.assertEqual(sibling.read_bytes(), b"second nested file\n")
 
     def test_unexpected_post_write_failure_exposes_recovery_checkpoint(self) -> None:
         self.reset_worktree_to_base()
@@ -531,7 +532,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertTrue(recovery_id)
         recovery = self.harness.server.checkpoints.get(self.project["id"], recovery_id)
         self.assertEqual(recovery["status"], "complete")
-        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"checkpoint version\\n")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"checkpoint version\n")
 
     def test_cleanup_does_not_remove_replaced_parent_directory(self) -> None:
         original = self.root / "temporary-parent"
