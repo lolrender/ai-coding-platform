@@ -153,6 +153,56 @@ class CheckpointRestoreService:
             entries[path] = {"mode": mode, "type": kind, "oid": oid}
         return entries
 
+    def _index_file_signature(self, root: Path) -> dict[str, Any]:
+        raw = self._git(root, ["rev-parse", "--git-path", "index"], max_bytes=4096)
+        if not raw.endswith(b"\n"):
+            raise AppError(409, "restore_git_state_unavailable", "The Git index path could not be verified.")
+        raw_path = raw[:-1]
+        if not raw_path or b"\n" in raw_path or b"\0" in raw_path:
+            raise AppError(409, "restore_git_state_unavailable", "The Git index path is invalid.")
+        path = Path(os.fsdecode(raw_path))
+        if not path.is_absolute():
+            path = root / path
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return {"path": os.path.abspath(path), "missing": True}
+        except OSError as exc:
+            raise AppError(409, "restore_git_state_unavailable", "The Git index file could not be inspected safely.") from exc
+        if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise AppError(409, "restore_git_state_unavailable", "The Git index file has unsafe type, ownership, or permissions.")
+        return {
+            "path": os.path.abspath(path),
+            "missing": False,
+            "dev": info.st_dev,
+            "ino": info.st_ino,
+            "mode": info.st_mode,
+            "size": info.st_size,
+            "mtime_ns": info.st_mtime_ns,
+            "ctime_ns": info.st_ctime_ns,
+            "uid": info.st_uid,
+        }
+
+    def _repository_guard(self, root: Path, object_format: str) -> dict[str, Any]:
+        head_result = self.runner.run(root, ["rev-parse", "--verify", "--quiet", "HEAD"], max_bytes=128)
+        if head_result.truncated:
+            raise AppError(409, "restore_git_state_unavailable", "HEAD could not be verified.")
+        if head_result.returncode == 0:
+            head = _valid_oid(head_result.stdout, object_format)
+        elif head_result.returncode == 1:
+            head = None
+        else:
+            raise AppError(409, "restore_git_state_unavailable", "HEAD could not be verified.")
+        branch_result = self.runner.run(root, ["symbolic-ref", "--quiet", "HEAD"], max_bytes=4096)
+        if branch_result.truncated or branch_result.returncode not in (0, 1):
+            raise AppError(409, "restore_git_state_unavailable", "The current branch could not be verified.")
+        branch = branch_result.stdout.decode("utf-8", "strict").strip() if branch_result.returncode == 0 else None
+        return {
+            "head": head,
+            "branch": branch,
+            "index_file_signature": self._index_file_signature(root),
+        }
+
     def _repository_state(self, root: Path, object_format: str) -> dict[str, Any]:
         head_result = self.runner.run(root, ["rev-parse", "--verify", "--quiet", "HEAD"], max_bytes=128)
         if head_result.truncated:
@@ -173,6 +223,7 @@ class CheckpointRestoreService:
             len(index_bytes).to_bytes(8, "big") + index_bytes
             + len(index_debug).to_bytes(8, "big") + index_debug
         ).hexdigest()
+        index_file_signature = self._index_file_signature(root)
         index: dict[str, dict[str, str]] = {}
         unmerged: list[str] = []
         for record in index_bytes.split(b"\0"):
@@ -197,6 +248,7 @@ class CheckpointRestoreService:
             "head": head,
             "branch": branch,
             "index_sha256": index_fingerprint,
+            "index_file_signature": index_file_signature,
             "index": index,
             "unmerged": sorted(set(unmerged)),
         }
@@ -626,6 +678,7 @@ class CheckpointRestoreService:
                     "head": repo_state["head"],
                     "branch": repo_state["branch"],
                     "index_sha256": repo_state["index_sha256"],
+                    "index_file_signature": repo_state["index_file_signature"],
                     "root_identity": root_identity,
                     "selected_paths": selected,
                     "overwrite_conflicts": overwrite,
@@ -1092,6 +1145,7 @@ class CheckpointRestoreService:
                     repo_before["head"] != payload["head"]
                     or repo_before["branch"] != payload["branch"]
                     or repo_before["index_sha256"] != payload["index_sha256"]
+                    or repo_before["index_file_signature"] != payload["index_file_signature"]
                 ):
                     raise AppError(409, "restore_preview_stale", "HEAD, branch, or Git index changed after preview; create a new preview.")
                 root_fd = self._open_root(root)
@@ -1176,6 +1230,7 @@ class CheckpointRestoreService:
                         repo_after_checkpoint["head"] != payload["head"]
                         or repo_after_checkpoint["branch"] != payload["branch"]
                         or repo_after_checkpoint["index_sha256"] != payload["index_sha256"]
+                        or repo_after_checkpoint["index_file_signature"] != payload["index_file_signature"]
                     ):
                         raise AppError(409, "restore_preview_stale", "Repository state changed while creating the recovery checkpoint; no files were changed.")
                     if applicable:
@@ -1203,11 +1258,11 @@ class CheckpointRestoreService:
                         target_entry = item.get("target")
                         try:
                             self._verify_root_identity(root, root_fd, root_identity)
-                            current_repo = self._repository_state(root, payload["object_format"])
+                            current_repo = self._repository_guard(root, payload["object_format"])
                             if (
                                 current_repo["head"] != payload["head"]
                                 or current_repo["branch"] != payload["branch"]
-                                or current_repo["index_sha256"] != payload["index_sha256"]
+                                or current_repo["index_file_signature"] != payload["index_file_signature"]
                             ):
                                 raise AppError(409, "restore_repository_changed", "HEAD, branch, or Git index changed during restore; no further files will be modified.")
                             restore_phase = "applying"
@@ -1254,6 +1309,7 @@ class CheckpointRestoreService:
                         repository_after["head"] == payload["head"]
                         and repository_after["branch"] == payload["branch"]
                         and repository_after["index_sha256"] == payload["index_sha256"]
+                        and repository_after["index_file_signature"] == payload["index_file_signature"]
                     )
                     if not repository_preserved:
                         outcomes.append({"path": None, "status": "failed", "reason": "repository_state_changed"})
@@ -1287,7 +1343,10 @@ class CheckpointRestoreService:
                         "pre_restore_checkpoint_id": pre_restore_id,
                         "recovery_checkpoint_available": recovery_checkpoint_created,
                         "paths": outcomes,
-                        "index_preserved": repository_after["index_sha256"] == payload["index_sha256"],
+                        "index_preserved": (
+                            repository_after["index_sha256"] == payload["index_sha256"]
+                            and repository_after["index_file_signature"] == payload["index_file_signature"]
+                        ),
                         "head_preserved": repository_after["head"] == payload["head"] and repository_after["branch"] == payload["branch"],
                         "recovery_note": ("The pre-restore checkpoint covers supported working-tree bytes only; it does not restore the Git index or staged/unstaged distinction." if recovery_checkpoint_created else "No complete recovery checkpoint was available; no restore files were written unless the result reports otherwise."),
                     }
@@ -1304,6 +1363,7 @@ class CheckpointRestoreService:
                         repository_state = None
                 index_preserved = (
                     repository_state["index_sha256"] == payload["index_sha256"]
+                    and repository_state["index_file_signature"] == payload["index_file_signature"]
                     if repository_state is not None else None
                 )
                 head_preserved = (
