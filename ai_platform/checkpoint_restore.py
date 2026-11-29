@@ -643,20 +643,22 @@ class CheckpointRestoreService:
 
     def _cleanup_created_directories(
         self,
-        created: list[tuple[int, str, str]],
+        created: list[tuple[int, str, int, int, str]],
         *,
         remove: bool,
     ) -> None:
-        for parent_fd, name, _relative_directory in reversed(created):
+        for parent_fd, name, device, inode, _relative_directory in reversed(created):
             if remove:
                 try:
-                    os.rmdir(name, dir_fd=parent_fd)
-                    try:
-                        os.fsync(parent_fd)
-                    except OSError:
-                        pass
+                    info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) == (device, inode):
+                        os.rmdir(name, dir_fd=parent_fd)
+                        try:
+                            os.fsync(parent_fd)
+                        except OSError:
+                            pass
                 except OSError:
-                    # A non-empty or replaced directory is left untouched.
+                    # A non-empty, replaced, or otherwise uncertain directory is left untouched.
                     pass
             os.close(parent_fd)
 
@@ -666,7 +668,7 @@ class CheckpointRestoreService:
         parts: tuple[str, ...],
         expected: dict[str, Any],
         created_directories: dict[str, dict[str, int]],
-    ) -> tuple[int, list[dict[str, int]], list[tuple[int, str, str]]]:
+    ) -> tuple[int, list[dict[str, int]], list[tuple[int, str, int, int, str]]]:
         expected_existing = expected.get("parents", [])
         expected_missing = expected.get("missing_parents", [])
         if expected_missing != list(parts[len(expected_existing):-1]):
@@ -707,7 +709,7 @@ class CheckpointRestoreService:
                         except FileExistsError as exc:
                             raise AppError(409, "restore_preview_stale", "A parent directory appeared during restore.") from exc
                         info = os.stat(part, dir_fd=fd, follow_symlinks=False)
-                        created.append((os.dup(fd), part, relative_directory))
+                        created.append((os.dup(fd), part, info.st_dev, info.st_ino, relative_directory))
                         created_directories[relative_directory] = {
                             "dev": info.st_dev, "ino": info.st_ino, "mode": info.st_mode,
                         }
@@ -731,7 +733,7 @@ class CheckpointRestoreService:
             if fd >= 0:
                 os.close(fd)
             self._cleanup_created_directories(created, remove=True)
-            for _fd, _name, relative_directory in created:
+            for _fd, _name, _device, _inode, relative_directory in created:
                 created_directories.pop(relative_directory, None)
             raise
 
@@ -765,7 +767,7 @@ class CheckpointRestoreService:
             ):
                 os.close(parent_fd)
                 self._cleanup_created_directories(created_parent_fds, remove=True)
-                for _fd, _name, relative_directory in created_parent_fds:
+                for _fd, _name, _device, _inode, relative_directory in created_parent_fds:
                     created_directories.pop(relative_directory, None)
                 raise AppError(409, "restore_path_stale", "A restore path changed while its parent directories were created.", {"path": path})
             expected_after_directories = {"kind": "absent", "parents": parent_chain}
