@@ -29,11 +29,14 @@ from .security import (
 from .sse import event_stream
 from . import git_service
 from .workspaces import WorkspaceService
+from .checkpoints import CheckpointService
 
 PROJECT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})(?:/(files|file|open))?$")
 FILE_STAT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/file/stat$")
 GIT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/git/(status|log|diff)$")
 PROJECT_TASKS_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/tasks$")
+CHECKPOINTS_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/checkpoints$")
+CHECKPOINT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/checkpoints/([0-9a-f]{32})$")
 WORKSPACE_CREATE_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces$")
 WORKSPACE_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})$")
 WORKSPACE_REVIEW_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/workspaces/([0-9a-f]{32})/review$")
@@ -84,6 +87,7 @@ class PlatformHTTPServer(ThreadingHTTPServer):
         event_hub: EventHub,
         tasks: TaskStore,
         workspaces: WorkspaceService,
+        checkpoints: CheckpointService,
         lock_fd: int,
     ) -> None:
         self.config = config
@@ -94,6 +98,7 @@ class PlatformHTTPServer(ThreadingHTTPServer):
         self.event_hub = event_hub
         self.tasks = tasks
         self.workspaces = workspaces
+        self.checkpoints = checkpoints
         self._lock_fd = lock_fd
         self._stop_lock = threading.Lock()
         self._serve_started = threading.Event()
@@ -330,6 +335,35 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
             self._require_auth()
             self._handle_git(project_id, gsub)
+            return
+
+        checkpoints_route = CHECKPOINTS_ROUTE.match(path)
+        if checkpoints_route:
+            project_id = checkpoints_route.group(1)
+            if method == "GET":
+                self._require_auth()
+                self._reject_unknown_query(set())
+                self._send_json(200, {"checkpoints": self.server.checkpoints.list(project_id)})
+                return
+            if method == "POST":
+                self._require_origin()
+                self._require_auth()
+                self._require_csrf()
+                self._reject_unknown_query(set())
+                payload = self._read_json()
+                if payload:
+                    raise AppError(400, "invalid_checkpoint", "The checkpoint creation body must be an empty JSON object.")
+                self._send_json(201, self.server.checkpoints.create(project_id))
+                return
+            raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
+
+        checkpoint_route = CHECKPOINT_ROUTE.match(path)
+        if checkpoint_route:
+            if method != "GET":
+                raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
+            self._require_auth()
+            self._reject_unknown_query(set())
+            self._send_json(200, self.server.checkpoints.get(*checkpoint_route.groups()))
             return
 
         workspace_create = WORKSPACE_CREATE_ROUTE.match(path)
@@ -983,6 +1017,7 @@ def create_server(config: Config) -> PlatformHTTPServer:
             max_bytes=config.workspace_max_bytes,
             max_files=config.workspace_max_files,
         )
+        checkpoints = CheckpointService(projects, database, config, event_hub)
         return PlatformHTTPServer(
             (config.HOST, config.port),
             config,
@@ -993,6 +1028,7 @@ def create_server(config: Config) -> PlatformHTTPServer:
             event_hub,
             tasks,
             workspaces,
+            checkpoints,
             lock_fd,
         )
     except BaseException:

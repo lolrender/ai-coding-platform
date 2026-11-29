@@ -1697,6 +1697,7 @@ class GitRunner:
         max_bytes: int | None = None,
         *,
         stdin_fd: int | None = None,
+        commit_timestamp: int | None = None,
     ) -> GitResult:
         input_signature = (
             _git_input_signature(stdin_fd, self.config.max_git_input_bytes)
@@ -1720,6 +1721,21 @@ class GitRunner:
         max_bytes = max_bytes if max_bytes is not None else self.config.max_git_output_bytes
         cmd = [self.git] + GIT_GLOBAL_FLAGS + GIT_SAFETY_C + args
         env = _build_env(self.config, path=self.path_env)
+        if commit_timestamp is not None:
+            if (
+                isinstance(commit_timestamp, bool)
+                or not isinstance(commit_timestamp, int)
+                or not 0 <= commit_timestamp <= 253402300799
+            ):
+                raise AppError(400, "invalid_git_timestamp", "The synthetic Git commit timestamp is invalid.")
+            env.update({
+                "GIT_AUTHOR_NAME": "AI Coding Platform",
+                "GIT_AUTHOR_EMAIL": "noreply@localhost",
+                "GIT_AUTHOR_DATE": f"@{commit_timestamp} +0000",
+                "GIT_COMMITTER_NAME": "AI Coding Platform",
+                "GIT_COMMITTER_EMAIL": "noreply@localhost",
+                "GIT_COMMITTER_DATE": f"@{commit_timestamp} +0000",
+            })
         try:
             try:
                 result = _run_supervised_command(cmd, cwd, env, timeout, max_bytes, stdin_fd=stdin_fd)

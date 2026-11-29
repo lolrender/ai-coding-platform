@@ -122,7 +122,10 @@ class DatabaseTests(unittest.TestCase):
         Database(path).initialize()
         migrated = Database(path)
         with migrated.connect() as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+            self.assertIn("checkpoints", {
+                row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            })
             self.assertEqual(
                 tuple(connection.execute("SELECT * FROM projects").fetchone()),
                 ("p1", "legacy", "/tmp/legacy", "created", "opened", '{"keep":true}'),
@@ -175,9 +178,38 @@ class DatabaseTests(unittest.TestCase):
         Database(path).initialize()
         connection = sqlite3.connect(path)
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
         finally:
             connection.close()
+
+
+    def test_v2_migration_creates_checkpoint_table(self) -> None:
+        path = self.base / "v2" / "platform.sqlite3"
+        path.parent.mkdir()
+        connection = sqlite3.connect(path)
+        try:
+            connection.execute(
+                """CREATE TABLE projects (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL, last_opened_at TEXT,
+                    settings_json TEXT NOT NULL DEFAULT '{}'
+                )"""
+            )
+            connection.execute("PRAGMA user_version = 2")
+            connection.commit()
+        finally:
+            connection.close()
+
+        Database(path).initialize()
+        with Database(path).connect() as migrated:
+            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 3)
+            columns = {row[1] for row in migrated.execute("PRAGMA table_info(checkpoints)")}
+            self.assertTrue({
+                "id", "project_id", "ref_name", "status", "base_commit_sha",
+                "base_tree_sha", "target_tree_sha", "checkpoint_commit_sha",
+                "object_format", "file_count", "byte_count", "manifest_json",
+                "manifest_sha256",
+            }.issubset(columns))
 
     def test_approval_decision_composite_foreign_key_checks_exact_owner(self) -> None:
         with self.database.connect() as connection:

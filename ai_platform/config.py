@@ -34,6 +34,11 @@ class Config:
     max_diff_bytes: int = 512 * 1024
     max_git_output_bytes: int = 4 * 1024 * 1024
     max_git_input_bytes: int = 256 * 1024 * 1024
+    checkpoint_manifest_max_bytes: int = 32 * 1024 * 1024
+    checkpoint_max_per_project: int = 20
+    checkpoint_max_total: int = 100
+    checkpoint_max_project_bytes: int = 1024 * 1024 * 1024
+    checkpoint_max_total_bytes: int = 4 * 1024 * 1024 * 1024
     max_git_config_bytes: int = 256 * 1024
     max_git_config_entries: int = 2000
     git_timeout_seconds: float = 15.0
