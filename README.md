@@ -2,6 +2,10 @@
 
 A local-first coding workspace built with Python 3.14+ and browser-native HTML, CSS, and JavaScript. The application has no Python package dependencies or frontend build step.
 
+## Product experience
+
+A browser-first local coding workspace: the dashboard, project browser, editor, AI task/chat workspace, visual approvals, and Git/checkpoint views are the primary experience. The integrated terminal is optional and secondary; normal workflows must not require terminal interaction.
+
 ## Current capabilities
 
 - Register local projects and browse their files.
