@@ -263,6 +263,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(expired.json()["error"]["code"], "restore_preview_expired")
 
     def test_incomplete_checkpoint_cannot_be_previewed(self) -> None:
+        (self.root / "tracked.txt").unlink()
         (self.root / "tracked.txt").symlink_to(self.root / "gone.txt")
         created = self.harness.request("POST", self.collection_url, body={})
         self.assertEqual(created.status, 201, created.text)
@@ -287,7 +288,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
             f"100644 {base_oid} 3\ttracked.txt\0"
         ).encode()
         result = subprocess.run(
-            ["git", "-C", str(self.root), "update-index", "--index-info", "-z"],
+            ["git", "-C", str(self.root), "update-index", "-z", "--index-info"],
             input=records,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
