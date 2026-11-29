@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 import tempfile
@@ -67,6 +66,16 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
         joined = "\n".join(command)
         self.assertIn(f"--ro-bind\n{external.resolve()}\n/opt/ai-platform/opencode", joined)
         self.assertEqual(command[-2], "/opt/ai-platform/opencode")
+
+    def test_rejects_broad_host_directories_as_workspace(self) -> None:
+        for broad_path in (Path("/"), Path("/home"), Path("/tmp"), Path.home()):
+            with self.subTest(path=str(broad_path)):
+                with self.assertRaises(SandboxUnavailable):
+                    build_filesystem_sandbox_command(
+                        bwrap=self.fake_bwrap, executable=Path("/usr/bin/true").resolve(),
+                        arguments=[], workspace=broad_path, runtime_root=self.runtime,
+                        username="opencode", password="secret",
+                    )
 
     def test_rejects_symlink_workspace_and_incomplete_runtime_layout(self) -> None:
         linked = self.root / "workspace-link"

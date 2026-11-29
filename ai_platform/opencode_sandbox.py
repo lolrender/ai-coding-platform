@@ -79,7 +79,21 @@ def build_filesystem_sandbox_command(
             or not isinstance(password, str) or not password or "\x00" in password):
         raise SandboxUnavailable("OpenCode sandbox credentials are invalid.")
 
-    if workspace_path == runtime_path or workspace_path.is_relative_to(runtime_path) or runtime_path.is_relative_to(workspace_path):
+    protected_roots = {
+        Path("/"), Path("/home"), Path("/root"), Path("/tmp"), Path("/var"),
+        Path("/usr"), Path("/etc"), Path("/opt"), Path("/run"), Path("/proc"),
+        Path("/dev"), Path("/sys"), Path("/boot"), Path("/mnt"), Path("/media"),
+    }
+    home_path = Path.home().resolve()
+    if workspace_path in protected_roots or workspace_path == home_path:
+        raise SandboxUnavailable("The workspace path is too broad to expose safely.")
+    if runtime_path in protected_roots or runtime_path == home_path:
+        raise SandboxUnavailable("The private runtime path is too broad to expose safely.")
+    if (
+        workspace_path == runtime_path
+        or workspace_path.is_relative_to(runtime_path)
+        or runtime_path.is_relative_to(workspace_path)
+    ):
         raise SandboxUnavailable("Workspace and runtime directories must be separate.")
 
     for name in _ALLOWED_RUNTIME_DIRS:
