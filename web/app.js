@@ -879,10 +879,10 @@ function renderCheckpoints() {
     const date = checkpoint.created_at || "Unknown date";
     meta.textContent = `${date} · ${checkpoint.file_count} files · ${formatSize(checkpoint.byte_count || 0)}`;
     button.append(name, meta);
-    button.disabled = checkpoint.status !== "complete";
+    button.disabled = false;
     button.title = checkpoint.status === "complete"
       ? "Preview a guarded restore"
-      : "Incomplete checkpoints cannot be restored";
+      : "Inspect why this checkpoint is incomplete";
     button.addEventListener("click", () => void openCheckpointRestore(checkpoint));
     item.append(button);
     el.checkpointList.append(item);
@@ -908,7 +908,7 @@ async function createCheckpoint() {
 }
 
 function restoreEndpoint(checkpointId, suffix) {
-  return `/api/projects/${state.selectedProject.id}/checkpoints/${checkpointId}/${suffix}`;
+  return `/api/projects/${state.selectedProject.id}/checkpoints/${checkpointId}${suffix ? `/${suffix}` : ""}`;
 }
 
 async function openCheckpointRestore(checkpoint) {
@@ -934,7 +934,17 @@ async function openCheckpointRestore(checkpoint) {
   try {
     const detail = await api("GET", restoreEndpoint(checkpoint.id, ""));
     if (!detail.restore_allowed) {
-      throw new ApiError(409, "checkpoint_not_restorable", "This checkpoint is not eligible for restore.");
+      el.restoreStatus.textContent = "This checkpoint is incomplete and cannot be restored.";
+      const unsupported = detail.manifest && detail.manifest.unsupported_paths
+        ? detail.manifest.unsupported_paths
+        : [];
+      for (const row of unsupported) {
+        const li = document.createElement("li");
+        li.className = "restore-path-row";
+        li.textContent = `${row.path} · ${row.reason}`;
+        el.restorePathList.append(li);
+      }
+      return;
     }
     const preview = await api("POST", restoreEndpoint(checkpoint.id, "restore-preview"), {
       selected_paths: [],
