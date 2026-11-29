@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
+import shutil
 from dataclasses import replace
 import subprocess
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 
+from ai_platform.checkpoint_restore import CheckpointRestoreService
 from tests import ServerHarness
 
 
@@ -595,3 +598,145 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertTrue(row["binary"])
         self.assertIn("binary", row["conflict_reasons"])
         self.assertEqual(row["status"], "conflict")
+
+
+    def test_index_flags_are_part_of_the_preview_fingerprint(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        self.git("update-index", "--assume-unchanged", "--", "tracked.txt")
+
+        response = self.execute(preview.json())
+
+        self.assertEqual(response.status, 409, response.text)
+        self.assertEqual(response.json()["error"]["code"], "restore_preview_stale")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\n")
+
+    def test_replaced_project_root_invalidates_preview_even_for_absent_path(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["new.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        moved = self.root.with_name("restore-project-moved")
+        self.root.rename(moved)
+        shutil.copytree(moved, self.root)
+
+        response = self.execute(preview.json())
+
+        self.assertEqual(response.status, 409, response.text)
+        self.assertEqual(response.json()["error"]["code"], "restore_project_changed")
+        self.assertFalse((self.root / "new.txt").exists())
+
+    def test_ignored_untracked_collision_must_be_covered_by_recovery_checkpoint(self) -> None:
+        self.reset_worktree_to_base()
+        (self.root / ".gitignore").write_text("new.txt\n", encoding="utf-8")
+        (self.root / "new.txt").write_text("local ignored content\n", encoding="utf-8")
+        preview = self.preview(["new.txt"], ["new.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        self.assertEqual(preview.json()["paths"][0]["status"], "conflict")
+
+        response = self.execute(preview.json(), ["new.txt"])
+
+        self.assertEqual(response.status, 409, response.text)
+        self.assertEqual(response.json()["error"]["code"], "restore_recovery_coverage_incomplete")
+        self.assertEqual((self.root / "new.txt").read_text(encoding="utf-8"), "local ignored content\n")
+        self.assertTrue(response.json()["error"]["details"]["checkpoint_id"])
+
+    def test_restore_stops_before_next_path_if_index_changes_mid_execution(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["gone.txt", "new.txt", "tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        service = self.harness.server.checkpoint_restore
+        real_apply = service._apply_one
+        calls = 0
+
+        def mutate_index_after_first(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            result = real_apply(*args, **kwargs)
+            if calls == 1:
+                self.git("update-index", "--assume-unchanged", "--", "tracked.txt")
+            return result
+
+        with patch.object(service, "_apply_one", side_effect=mutate_index_after_first):
+            response = self.execute(preview.json())
+
+        self.assertEqual(response.status, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["status"], "partial_failure")
+        self.assertFalse((self.root / "new.txt").exists())
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\n")
+        self.assertTrue(payload["pre_restore_checkpoint_id"])
+
+    def test_interrupted_restore_is_recovered_and_exposes_checkpoint(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        preview_id = preview.json()["preview_id"]
+        recovery_id = secrets.token_hex(16)
+        recovery = self.harness.server.checkpoints.create(
+            self.project["id"], checkpoint_id=recovery_id
+        )
+        self.assertEqual(recovery["status"], "complete")
+        with self.harness.server.database.connect() as connection:
+            connection.execute(
+                """UPDATE checkpoint_restore_previews
+                   SET state = 'executing', result_json = ?
+                   WHERE id = ?""",
+                (json.dumps({
+                    "status": "executing",
+                    "phase": "applying",
+                    "pre_restore_checkpoint_id": recovery_id,
+                    "recovery_checkpoint_state": "available",
+                    "paths": [{"path": "tracked.txt", "status": "applied"}],
+                    "next_path": "new.txt",
+                    "files_may_have_changed": True,
+                }), preview_id),
+            )
+
+        CheckpointRestoreService(
+            self.harness.server.projects,
+            self.harness.server.database,
+            self.harness.config,
+            self.harness.server.checkpoints,
+        )
+        response = self.harness.request(
+            "GET", f"/api/projects/{self.project['id']}/restore-operations"
+        )
+
+        self.assertEqual(response.status, 200, response.text)
+        operations = response.json()["operations"]
+        self.assertEqual(len(operations), 1)
+        self.assertEqual(operations[0]["state"], "failed")
+        self.assertEqual(operations[0]["result"]["status"], "interrupted")
+        self.assertTrue(operations[0]["recovery_checkpoint_available"])
+        self.assertEqual(
+            operations[0]["result"]["pre_restore_checkpoint_id"], recovery_id
+        )
+
+    def test_partial_failure_persists_recovery_operation_for_ui(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["gone.txt", "new.txt", "tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        service = self.harness.server.checkpoint_restore
+        real_apply = service._apply_one
+        calls = 0
+
+        def fail_second(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return real_apply(*args, **kwargs)
+            raise OSError("simulated restore failure")
+
+        with patch.object(service, "_apply_one", side_effect=fail_second):
+            result = self.execute(preview.json())
+        self.assertEqual(result.status, 200, result.text)
+        operations = self.harness.request(
+            "GET", f"/api/projects/{self.project['id']}/restore-operations"
+        ).json()["operations"]
+        self.assertTrue(operations)
+        self.assertEqual(
+            operations[0]["result"]["pre_restore_checkpoint_id"],
+            result.json()["pre_restore_checkpoint_id"],
+        )
+        self.assertTrue(operations[0]["recovery_checkpoint_available"])
