@@ -29,15 +29,37 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "for index, value in enumerate(args[:-2]):\n"
             "    if value in ('--ro-bind', '--bind') and index + 2 < len(args):\n"
             "        mounts[args[index + 2]] = args[index + 1]\n"
+            "def mapped(path):\n"
+            "    for target, source in sorted(mounts.items(), key=lambda pair: len(pair[0]), reverse=True):\n"
+            "        if path == target or path.startswith(target + '/'):\n"
+            "            return source + path[len(target):]\n"
+            "    return path\n"
             "separator = args.index('--')\n"
-            "command = args[separator + 1:]\n"
-            "command[0] = mounts.get(command[0], command[0])\n"
-            "os.execvpe(command[0], command, os.environ)\n",
+            "command = [mapped(value) for value in args[separator + 1:]]\n"
+            "environment = os.environ.copy()\n"
+            "for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'TMPDIR'):\n"
+            "    if environment.get(key): environment[key] = mapped(environment[key])\n"
+            "cwd = mapped(args[args.index('--chdir') + 1])\n"
+            "os.chdir(cwd)\n"
+            "os.execvpe(command[0], command, environment)\n",
             encoding="utf-8",
         )
         self.fake_bwrap.chmod(0o700)
-        self._write_executable(
+        self.fake_systemd_run = self.root / "systemd-run-test-double"
+        self.systemd_log = self.root / "systemd-run-args.json"
+        self.fake_systemd_run.write_text(
+            f"#!{sys.executable}\n"
             "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "with open(" + repr(str(self.systemd_log)) + ", 'w') as stream: json.dump(args, stream)\n"
+            "separator = args.index('--')\n"
+            "command = args[separator + 1:]\n"
+            "os.execvpe(command[0], command, os.environ)\n",
+            encoding="utf-8",
+        )
+        self.fake_systemd_run.chmod(0o700)
+        self._write_executable(
+            "import json, os, resource, sys\n"
             "print(json.dumps({"
             "'args': sys.argv[1:], "
             "'home': os.environ.get('HOME'), "
@@ -45,7 +67,10 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "'data': os.environ.get('XDG_DATA_HOME'), "
             "'state': os.environ.get('XDG_STATE_HOME'), "
             "'password': os.environ.get('OPENCODE_SERVER_PASSWORD'), "
-            "'api_key_present': 'OPENAI_API_KEY' in os.environ"
+            "'api_key_present': 'OPENAI_API_KEY' in os.environ, "
+            "'nofile': resource.getrlimit(resource.RLIMIT_NOFILE)[0], "
+            "'core': resource.getrlimit(resource.RLIMIT_CORE)[0], "
+            "'fsize': resource.getrlimit(resource.RLIMIT_FSIZE)[0]"
             "}), flush=True)\n"
             "import time; time.sleep(0.25)\n"
         )
@@ -54,7 +79,11 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         self.temp.cleanup()
 
     def make_runtime(self, **kwargs) -> OpenCodeRuntime:
-        return OpenCodeRuntime(bwrap_executable=self.fake_bwrap, **kwargs)
+        return OpenCodeRuntime(
+            bwrap_executable=self.fake_bwrap,
+            systemd_run_executable=self.fake_systemd_run,
+            **kwargs,
+        )
 
     def _write_executable(self, source: str) -> None:
         self.executable.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
@@ -65,24 +94,38 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         try:
             started = runtime.start(self.executable, self.workspace)
             self.assertGreater(started.port, 0)
-            host, port, password = runtime.connection_details()
-            self.assertEqual(host, "127.0.0.1")
-            self.assertEqual(port, started.port)
-            self.assertGreaterEqual(len(password), 32)
+            socket_path = runtime.api_socket_path()
+            self.assertEqual(str(socket_path), started.socket_path)
+            socket_deadline = time.monotonic() + 5
+            while not socket_path.exists() and time.monotonic() < socket_deadline:
+                time.sleep(0.01)
+            self.assertTrue(socket_path.exists())
             finished = runtime.wait(timeout=5)
             payload = json.loads(finished.stdout.strip())
             self.assertEqual(
                 payload["args"],
                 ["serve", "--hostname", "127.0.0.1", "--port", str(started.port)],
             )
-            self.assertEqual(payload["home"], "/run/ai-platform/home")
-            self.assertEqual(payload["config"], "/run/ai-platform/config")
-            self.assertEqual(payload["data"], "/run/ai-platform/data")
-            self.assertEqual(payload["state"], "/run/ai-platform/state")
-            self.assertEqual(payload["password"], "[REDACTED]")
+            # The fake Bubblewrap launcher translates sandbox mount paths back
+            # to host paths so the test executable can access its temporary dirs.
+            runtime_root = Path(started.socket_path).parent
+            self.assertEqual(payload["home"], str(runtime_root / "home"))
+            self.assertEqual(payload["config"], str(runtime_root / "config"))
+            self.assertEqual(payload["data"], str(runtime_root / "data"))
+            self.assertEqual(payload["state"], str(runtime_root / "state"))
+            self.assertIsNone(payload["password"])
             self.assertFalse(payload["api_key_present"])
-            with self.assertRaises(OpenCodeRuntimeError):
-                runtime.connection_details()
+            self.assertEqual(payload["nofile"], 256)
+            self.assertEqual(payload["core"], 0)
+            self.assertEqual(payload["fsize"], 256 * 1024 * 1024)
+            scope_args = json.loads(self.systemd_log.read_text(encoding="utf-8"))
+            self.assertIn("--property=MemoryAccounting=yes", scope_args)
+            self.assertIn("--property=CPUAccounting=yes", scope_args)
+            self.assertIn("--property=TasksAccounting=yes", scope_args)
+            self.assertIn("--property=MemoryMax=1073741824", scope_args)
+            self.assertIn("--property=MemorySwapMax=0", scope_args)
+            self.assertIn("--property=CPUQuota=150%", scope_args)
+            self.assertIn("--property=TasksMax=128", scope_args)
         finally:
             runtime.close()
 
@@ -97,6 +140,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "from pathlib import Path\n"
             "from ai_platform.opencode_runtime import OpenCodeRuntime\n"
             "runtime = OpenCodeRuntime(bwrap_executable=" + repr(str(self.fake_bwrap))
+            + ", systemd_run_executable=" + repr(str(self.fake_systemd_run))
             + ", termination_grace_seconds=0.1)\n"
             "started = runtime.start(" + repr(str(self.executable)) + ", "
             + repr(str(self.workspace)) + ")\n"
@@ -137,18 +181,14 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertFalse(process_running(guardian_pid), "guardian did not exit after cleanup")
 
-    def test_wait_until_ready_requires_authenticated_healthy_api(self) -> None:
+    def test_wait_until_ready_requires_healthy_api(self) -> None:
         source = (
-            "import base64, json, os, sys\n"
+            "import json, sys\n"
             "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
             "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
-            "expected = 'Basic ' + base64.b64encode(("
-            "'opencode:' + os.environ['OPENCODE_SERVER_PASSWORD']"
-            ").encode()).decode()\n"
             "class Handler(BaseHTTPRequestHandler):\n"
             "    def do_GET(self):\n"
             "        if self.path != '/global/health': self.send_error(404); return\n"
-            "        if self.headers.get('Authorization') != expected: self.send_error(401); return\n"
             "        body = json.dumps({'healthy': True, 'version': '1.2.3'}).encode()\n"
             "        self.send_response(200)\n"
             "        self.send_header('Content-Type', 'application/json')\n"
@@ -230,7 +270,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
 
 
     def test_stop_kills_descendants_that_outlive_the_session_leader(self) -> None:
-        child_pid_file = self.root / "child.pid"
+        child_pid_file = self.workspace / "child.pid"
         child_pid_path = repr(str(child_pid_file))
         parent_source = (
             "import os, signal, sys, time\n"
@@ -272,26 +312,50 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         finally:
             runtime.close()
 
-    def test_password_is_redacted_from_captured_output(self) -> None:
+    def test_child_environment_contains_no_server_or_provider_credentials(self) -> None:
         self._write_executable(
-            "import os\n"
-            "print(os.environ['OPENCODE_SERVER_PASSWORD'], flush=True)\n"
+            "import json, os\n"
+            "keys = ('OPENCODE_SERVER_PASSWORD', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY')\n"
+            "print(json.dumps({key: key in os.environ for key in keys}), flush=True)\n"
         )
         runtime = self.make_runtime()
         try:
             runtime.start(self.executable, self.workspace)
             snapshot = runtime.wait(timeout=5)
-            self.assertIn("[REDACTED]", snapshot.stdout)
-            self.assertNotIn(runtime._password, snapshot.stdout)
+            payload = json.loads(snapshot.stdout.strip())
+            self.assertTrue(all(value is False for value in payload.values()))
         finally:
             runtime.close()
 
     def test_start_fails_closed_when_bubblewrap_is_missing(self) -> None:
-        runtime = OpenCodeRuntime(bwrap_executable=self.root / "missing-bwrap")
-        with self.assertRaisesRegex(OpenCodeRuntimeError, "required Bubblewrap sandbox"):
+        runtime = OpenCodeRuntime(
+            bwrap_executable=self.root / "missing-bwrap",
+            systemd_run_executable=self.fake_systemd_run,
+        )
+        with self.assertRaisesRegex(OpenCodeRuntimeError, "Bubblewrap and systemd-run"):
             runtime.start(self.executable, self.workspace)
         self.assertIsNone(runtime._process)
         runtime.close()
+
+    def test_start_fails_closed_when_systemd_resource_scope_is_missing(self) -> None:
+        runtime = OpenCodeRuntime(
+            bwrap_executable=self.fake_bwrap,
+            systemd_run_executable=self.root / "missing-systemd-run",
+        )
+        with self.assertRaisesRegex(OpenCodeRuntimeError, "systemd-run"):
+            runtime.start(self.executable, self.workspace)
+        self.assertIsNone(runtime._process)
+        runtime.close()
+
+    def test_runtime_enforces_wall_clock_deadline(self) -> None:
+        self._write_executable("import time\ntime.sleep(60)\n")
+        runtime = self.make_runtime(max_runtime_seconds=0.2, termination_grace_seconds=0.1)
+        try:
+            runtime.start(self.executable, self.workspace)
+            finished = runtime.wait(timeout=5)
+            self.assertFalse(finished.running)
+        finally:
+            runtime.close()
 
     def test_rejects_symlinked_or_invalid_paths(self) -> None:
         runtime = self.make_runtime()
@@ -325,6 +389,12 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             {"max_output_bytes": 4 * 1024 * 1024 + 1},
             {"termination_grace_seconds": 0},
             {"termination_grace_seconds": float("nan")},
+            {"max_memory_bytes": 128 * 1024 * 1024},
+            {"max_memory_bytes": True},
+            {"cpu_quota_percent": 0},
+            {"max_tasks": 8},
+            {"max_runtime_seconds": 0},
+            {"max_runtime_seconds": float("inf")},
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 OpenCodeRuntime(**kwargs)

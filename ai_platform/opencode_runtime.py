@@ -3,8 +3,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import select
-import secrets
 import signal
 import socket
 import stat
@@ -22,6 +20,7 @@ from .opencode_sandbox import (
     build_filesystem_sandbox_command,
     build_sandbox_environment,
     resolve_bwrap,
+    resolve_systemd_run,
 )
 
 
@@ -33,6 +32,7 @@ class OpenCodeRuntimeError(Exception):
 class RuntimeSnapshot:
     pid: int
     port: int
+    socket_path: str
     running: bool
     returncode: int | None
     stdout: str
@@ -43,20 +43,26 @@ class RuntimeSnapshot:
 class OpenCodeRuntime:
     """Supervise one OpenCode server through an independent crash guardian.
 
-    The guardian detects control-channel EOF and terminates the server process
-    group after an application crash. OpenCode is launched through a required
-    Bubblewrap filesystem sandbox; unavailable sandbox setup fails closed.
-    Network access, provider credential separation, and hard resource controls
-    are separate gates and are not provided by this runtime yet.
+    OpenCode runs in a network namespace with loopback-only access. A private
+    Unix-socket bridge exposes its local API to the host. The child environment
+    contains no provider credentials or server password. A user systemd scope
+    enforces cgroup memory, CPU, and task-count limits; inherited rlimits cap
+    file size and descriptors and disable core dumps. Startup fails closed if
+    any required isolation or resource-control layer is unavailable.
     """
 
     max_output_bytes: int = 64 * 1024
     termination_grace_seconds: float = 2.0
     bwrap_executable: str | os.PathLike[str] | None = None
+    systemd_run_executable: str | os.PathLike[str] | None = None
+    max_memory_bytes: int = 1024 * 1024 * 1024
+    cpu_quota_percent: int = 150
+    max_tasks: int = 128
+    max_runtime_seconds: float = 3600.0
     _process: subprocess.Popen[bytes] | None = field(default=None, init=False, repr=False)
     _temporary: tempfile.TemporaryDirectory[str] | None = field(default=None, init=False, repr=False)
-    _password: str | None = field(default=None, init=False, repr=False)
     _port: int | None = field(default=None, init=False, repr=False)
+    _socket_path: Path | None = field(default=None, init=False, repr=False)
     _child_pid: int | None = field(default=None, init=False, repr=False)
     _stdout: bytearray = field(default_factory=bytearray, init=False, repr=False)
     _stderr: bytearray = field(default_factory=bytearray, init=False, repr=False)
@@ -78,6 +84,31 @@ class OpenCodeRuntime:
             or not 0.05 <= self.termination_grace_seconds <= 30
         ):
             raise ValueError("OpenCode termination grace must be between 0.05 and 30 seconds.")
+        if (
+            isinstance(self.max_memory_bytes, bool)
+            or not isinstance(self.max_memory_bytes, int)
+            or not 256 * 1024 * 1024 <= self.max_memory_bytes <= 4 * 1024 * 1024 * 1024
+        ):
+            raise ValueError("OpenCode memory limit must be between 256 MiB and 4 GiB.")
+        if (
+            isinstance(self.cpu_quota_percent, bool)
+            or not isinstance(self.cpu_quota_percent, int)
+            or not 10 <= self.cpu_quota_percent <= 400
+        ):
+            raise ValueError("OpenCode CPU quota must be between 10 and 400 percent.")
+        if (
+            isinstance(self.max_tasks, bool)
+            or not isinstance(self.max_tasks, int)
+            or not 16 <= self.max_tasks <= 512
+        ):
+            raise ValueError("OpenCode task limit must be between 16 and 512.")
+        if (
+            isinstance(self.max_runtime_seconds, bool)
+            or not isinstance(self.max_runtime_seconds, (int, float))
+            or not math.isfinite(self.max_runtime_seconds)
+            or not 0.1 <= self.max_runtime_seconds <= 86400
+        ):
+            raise ValueError("OpenCode runtime limit must be between 0.1 seconds and 24 hours.")
 
     @staticmethod
     def _validated_directory(value: str | os.PathLike[str], label: str) -> Path:
@@ -131,26 +162,27 @@ class OpenCodeRuntime:
             working_directory = self._validated_directory(workspace, "workspace")
             try:
                 bwrap = resolve_bwrap(self.bwrap_executable)
+                systemd_run = resolve_systemd_run(self.systemd_run_executable)
             except SandboxUnavailable as exc:
                 raise OpenCodeRuntimeError(
-                    "OpenCode cannot start because the required Bubblewrap sandbox is unavailable."
+                    "OpenCode requires Bubblewrap and systemd-run for isolation and hard resource limits."
                 ) from exc
             temporary = tempfile.TemporaryDirectory(prefix="ai-platform-opencode-")
             root = Path(temporary.name)
-            home = root / "home"
-            config = root / "config"
-            data = root / "data"
-            state = root / "state"
-            temp = root / "tmp"
+            runtime_root = root / "runtime"
+            runtime_root.mkdir(mode=0o700)
+            home = runtime_root / "home"
+            config = runtime_root / "config"
+            data = runtime_root / "data"
+            state = runtime_root / "state"
+            temp = runtime_root / "tmp"
             for directory in (home, config, data, state, temp):
                 directory.mkdir(mode=0o700)
 
-            password = secrets.token_urlsafe(32)
             port = self._available_loopback_port()
-            environment = build_sandbox_environment(
-                username="opencode",
-                password=password,
-            )
+            socket_path = runtime_root / "opencode.sock"
+            environment = build_sandbox_environment()
+            bridge_path = Path(__file__).with_name("_opencode_bridge.py")
             try:
                 command = build_filesystem_sandbox_command(
                     bwrap=bwrap,
@@ -163,30 +195,60 @@ class OpenCodeRuntime:
                         str(port),
                     ],
                     workspace=working_directory,
-                    runtime_root=root,
+                    runtime_root=runtime_root,
+                    network_isolated=True,
+                    bridge_script=bridge_path,
+                    python_executable=Path(sys.executable).resolve(strict=True),
+                    python_prefix=Path(sys.prefix).resolve(strict=True),
+                    api_socket_path=socket_path,
+                    internal_port=port,
                 )
-            except SandboxUnavailable as exc:
+            except (SandboxUnavailable, OSError) as exc:
                 temporary.cleanup()
                 raise OpenCodeRuntimeError(
-                    "OpenCode cannot start because its filesystem sandbox could not be built."
+                    "OpenCode cannot start because its network/filesystem sandbox could not be built."
                 ) from exc
             guardian_path = Path(__file__).with_name("_opencode_guardian.py")
-            status_read, status_write = os.pipe()
+            status_path = root / "guardian-status.json"
+            scope_command = [
+                str(systemd_run),
+                "--user",
+                "--scope",
+                "--property=MemoryAccounting=yes",
+                "--property=CPUAccounting=yes",
+                "--property=TasksAccounting=yes",
+                f"--property=MemoryMax={self.max_memory_bytes}",
+                "--property=MemorySwapMax=0",
+                f"--property=CPUQuota={self.cpu_quota_percent}%",
+                f"--property=TasksMax={self.max_tasks}",
+                "--",
+                sys.executable,
+                str(guardian_path),
+                str(status_path),
+            ]
+            scope_environment = {
+                key: os.environ[key]
+                for key in (
+                    "PATH", "HOME", "LANG", "LC_ALL", "XDG_RUNTIME_DIR",
+                    "DBUS_SESSION_BUS_ADDRESS", "SYSTEMD_BUS_ADDRESS",
+                )
+                if key in os.environ
+            }
+            scope_environment.setdefault("PATH", os.defpath)
+            scope_environment.setdefault("LANG", "C.UTF-8")
+            scope_environment.setdefault("LC_ALL", "C.UTF-8")
             try:
                 guardian = subprocess.Popen(
-                    [sys.executable, str(guardian_path), str(status_write)],
+                    scope_command,
                     cwd=working_directory,
-                    env={"PATH": os.defpath, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"},
+                    env=scope_environment,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     close_fds=True,
-                    pass_fds=(status_write,),
                     start_new_session=True,
                     bufsize=0,
                 )
-                os.close(status_write)
-                status_write = -1
                 assert guardian.stdin is not None
                 guardian.stdin.write(
                     json.dumps(
@@ -195,15 +257,19 @@ class OpenCodeRuntime:
                             "cwd": str(working_directory),
                             "environment": environment,
                             "termination_grace_seconds": self.termination_grace_seconds,
+                            "max_runtime_seconds": self.max_runtime_seconds,
                         },
                         separators=(",", ":"),
                     ).encode("utf-8") + b"\n"
                 )
                 guardian.stdin.flush()
-                ready, _, _ = select.select([status_read], [], [], 5.0)
-                if not ready:
+                deadline = time.monotonic() + 5.0
+                while not status_path.exists() and guardian.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                if not status_path.exists():
                     raise OpenCodeRuntimeError("OpenCode guardian did not complete its startup handshake.")
-                response = json.loads(os.read(status_read, 4096).decode("utf-8"))
+                response = json.loads(status_path.read_text(encoding="utf-8"))
+                status_path.unlink()
                 if not isinstance(response, dict) or not isinstance(response.get("pid"), int):
                     raise OpenCodeRuntimeError("OpenCode guardian could not start the server process.")
                 child_pid = response["pid"]
@@ -219,17 +285,15 @@ class OpenCodeRuntime:
                 temporary.cleanup()
                 if isinstance(exc, OpenCodeRuntimeError):
                     raise
-                raise OpenCodeRuntimeError("OpenCode guardian could not be started.") from exc
-            finally:
-                os.close(status_read)
-                if status_write >= 0:
-                    os.close(status_write)
+                raise OpenCodeRuntimeError(
+                    "OpenCode resource-limited guardian could not be started."
+                ) from exc
 
             self._temporary = temporary
             self._process = guardian
             self._child_pid = child_pid
-            self._password = password
             self._port = port
+            self._socket_path = socket_path
             assert guardian.stdout is not None
             assert guardian.stderr is not None
             self._threads = [
@@ -271,12 +335,10 @@ class OpenCodeRuntime:
                 raise OpenCodeRuntimeError("OpenCode runtime has not been started.")
             stdout = bytes(self._stdout).decode("utf-8", "replace")
             stderr = bytes(self._stderr).decode("utf-8", "replace")
-            if self._password:
-                stdout = stdout.replace(self._password, "[REDACTED]")
-                stderr = stderr.replace(self._password, "[REDACTED]")
             return RuntimeSnapshot(
                 pid=self._child_pid or process.pid,
                 port=self._port,
+                socket_path=str(self._socket_path) if self._socket_path is not None else "",
                 running=process.poll() is None,
                 returncode=process.poll(),
                 stdout=stdout,
@@ -310,9 +372,8 @@ class OpenCodeRuntime:
 
         with self._lock:
             process = self._process
-            port = self._port
-            password = self._password
-        if process is None or port is None or password is None:
+            socket_path = self._socket_path
+        if process is None or socket_path is None:
             raise OpenCodeRuntimeError("OpenCode runtime has not been started.")
 
         deadline = time.monotonic() + float(timeout)
@@ -332,8 +393,7 @@ class OpenCodeRuntime:
                 )
             try:
                 client = OpenCodeHTTPClient(
-                    port,
-                    password,
+                    unix_socket_path=socket_path,
                     timeout=min(0.5, remaining),
                 )
                 return client.health()
@@ -341,14 +401,14 @@ class OpenCodeRuntime:
                 last_error = exc
             time.sleep(min(float(poll_interval), max(0.0, deadline - time.monotonic())))
 
-    def connection_details(self) -> tuple[str, int, str]:
-        """Return the loopback endpoint and per-process password to trusted adapter code."""
+    def api_socket_path(self) -> Path:
+        """Return the private Unix socket path used by the host-side adapter."""
         with self._lock:
-            if self._process is None or self._password is None or self._port is None:
+            if self._process is None or self._socket_path is None:
                 raise OpenCodeRuntimeError("OpenCode runtime has not been started.")
             if self._process.poll() is not None:
                 raise OpenCodeRuntimeError("OpenCode server process is not running.")
-            return "127.0.0.1", self._port, self._password
+            return self._socket_path
 
     def wait(self, timeout: float | None = None) -> RuntimeSnapshot:
         with self._lock:
@@ -411,7 +471,6 @@ class OpenCodeRuntime:
             if self._temporary is not None:
                 self._temporary.cleanup()
                 self._temporary = None
-            self._password = None
             self._closed = True
 
     def __enter__(self) -> "OpenCodeRuntime":

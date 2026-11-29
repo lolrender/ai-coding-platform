@@ -5,7 +5,10 @@ import http.client
 import ipaddress
 import json
 import math
+import os
 import re
+import socket
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Iterator
 from urllib.parse import quote, urlencode
@@ -48,33 +51,66 @@ class OpenCodeEvent:
     event_id: str | None = None
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, socket_path: str, timeout: float) -> None:
+        super().__init__("localhost", 80, timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.settimeout(self.timeout)
+        try:
+            connection.connect(self._socket_path)
+        except OSError:
+            connection.close()
+            raise
+        self.sock = connection
+
+
 class OpenCodeHTTPClient:
-    """Small stdlib-only client for the documented OpenCode v1 loopback API."""
+    """Bounded OpenCode v1 client over loopback TCP or a private Unix socket."""
 
     def __init__(
         self,
-        port: int,
-        password: str,
+        port: int | None = None,
+        password: str | None = None,
         *,
         username: str = "opencode",
         host: str = "127.0.0.1",
+        unix_socket_path: str | Path | None = None,
         timeout: float = 5.0,
         stream_timeout: float = 30.0,
         max_response_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
         max_event_bytes: int = _DEFAULT_MAX_EVENT_BYTES,
     ) -> None:
-        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-            raise ValueError("OpenCode port must be an integer between 1 and 65535.")
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError as exc:
-            raise ValueError("OpenCode server host must be a literal loopback IP address.") from exc
-        if not address.is_loopback:
-            raise ValueError("OpenCode server must be bound to a loopback address.")
-        if not isinstance(username, str) or not username or ":" in username or len(username) > 256:
-            raise ValueError("OpenCode Basic-auth username is invalid.")
-        if not isinstance(password, str) or not password or len(password) > 4096:
-            raise ValueError("OpenCode Basic-auth password is invalid.")
+        if unix_socket_path is not None:
+            if port is not None or password is not None:
+                raise ValueError("Unix-socket transport cannot be combined with TCP credentials.")
+            path = Path(unix_socket_path)
+            if not path.is_absolute() or path.is_symlink() or len(os.fsencode(path)) >= 108:
+                raise ValueError("OpenCode Unix socket path is invalid.")
+            self.unix_socket_path = str(path)
+            self.host = "localhost"
+            self.port = 80
+            self._authorization = None
+        else:
+            if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+                raise ValueError("OpenCode port must be an integer between 1 and 65535.")
+            try:
+                address = ipaddress.ip_address(host)
+            except ValueError as exc:
+                raise ValueError("OpenCode server host must be a literal loopback IP address.") from exc
+            if not address.is_loopback:
+                raise ValueError("OpenCode server must be bound to a loopback address.")
+            if not isinstance(username, str) or not username or ":" in username or len(username) > 256:
+                raise ValueError("OpenCode Basic-auth username is invalid.")
+            if not isinstance(password, str) or not password or len(password) > 4096:
+                raise ValueError("OpenCode Basic-auth password is invalid.")
+            credentials = f"{username}:{password}".encode("utf-8")
+            self._authorization = "Basic " + base64.b64encode(credentials).decode("ascii")
+            self.unix_socket_path = None
+            self.host = str(address)
+            self.port = port
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("OpenCode timeout must be a positive finite number.")
         if isinstance(stream_timeout, bool) or not isinstance(stream_timeout, (int, float)) or not math.isfinite(stream_timeout) or stream_timeout <= 0:
@@ -84,14 +120,10 @@ class OpenCodeHTTPClient:
         if isinstance(max_event_bytes, bool) or not isinstance(max_event_bytes, int) or not 1 <= max_event_bytes <= 4 * 1024 * 1024:
             raise ValueError("OpenCode event limit is invalid.")
 
-        self.host = str(address)
-        self.port = port
         self.timeout = float(timeout)
         self.stream_timeout = float(stream_timeout)
         self.max_response_bytes = max_response_bytes
         self.max_event_bytes = max_event_bytes
-        credentials = f"{username}:{password}".encode("utf-8")
-        self._authorization = "Basic " + base64.b64encode(credentials).decode("ascii")
 
     @staticmethod
     def _path(path: str) -> str:
@@ -124,10 +156,11 @@ class OpenCodeHTTPClient:
         if method not in {"GET", "POST", "PATCH", "DELETE"}:
             raise ValueError("OpenCode HTTP method is not supported.")
         headers = {
-            "Authorization": self._authorization,
             "Accept": "application/json",
             "Connection": "close",
         }
+        if self._authorization is not None:
+            headers["Authorization"] = self._authorization
         encoded: bytes | None = None
         if body is not None:
             try:
@@ -143,7 +176,11 @@ class OpenCodeHTTPClient:
             headers["Accept"] = "text/event-stream"
 
         request_timeout = self.stream_timeout if stream else self.timeout
-        connection = http.client.HTTPConnection(self.host, self.port, timeout=request_timeout)
+        connection = (
+            _UnixHTTPConnection(self.unix_socket_path, request_timeout)
+            if self.unix_socket_path is not None
+            else http.client.HTTPConnection(self.host, self.port, timeout=request_timeout)
+        )
         try:
             connection.request(method, path, body=encoded, headers=headers)
             response = connection.getresponse()
