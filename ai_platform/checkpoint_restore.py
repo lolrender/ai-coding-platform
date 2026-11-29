@@ -1111,7 +1111,14 @@ class CheckpointRestoreService:
                             "paths": [], "next_path": None,
                             "files_may_have_changed": False,
                         })
-                        self.checkpoints.create(project_id, checkpoint_id=pre_restore_id)
+                        try:
+                            self.checkpoints.create(project_id, checkpoint_id=pre_restore_id)
+                        except Exception as exc:
+                            raise AppError(
+                                409, "restore_recovery_checkpoint_failed",
+                                "A protective recovery checkpoint could not be created. No project files were changed.",
+                                {"cause": getattr(exc, "code", "checkpoint_create_failed")},
+                            ) from exc
                         verified_recovery = self.checkpoints.get(project_id, pre_restore_id)
                         if verified_recovery["status"] != "complete":
                             raise AppError(409, "restore_recovery_checkpoint_incomplete", "The pre-restore recovery checkpoint is incomplete; no files were changed.", {"checkpoint_id": pre_restore_id})
