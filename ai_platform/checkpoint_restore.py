@@ -232,10 +232,11 @@ class CheckpointRestoreService:
         root_fd: int,
         parts: tuple[str, ...],
         expected_parents: list[dict[str, int]],
-    ) -> tuple[int, list[tuple[int, str, int, int]]]:
+        created_directories: dict[str, dict[str, int]],
+    ) -> tuple[int, list[tuple[int, str, int, int, str]]]:
         """Open a path's parent, creating only parents proven absent at preview time."""
         fd = os.dup(root_fd)
-        created: list[tuple[int, str, int, int]] = []
+        created: list[tuple[int, str, int, int, str]] = []
         try:
             for index, part in enumerate(parts[:-1]):
                 try:
@@ -246,28 +247,41 @@ class CheckpointRestoreService:
                     parent_copy = os.dup(fd)
                     try:
                         os.mkdir(part, 0o700, dir_fd=fd)
-                        os.fsync(fd)
                         info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                            raise AppError(409, "restore_path_unsafe", "A newly created parent directory is not safe.")
+                        relative_directory = "/".join(parts[:index + 1])
+                        created.append((parent_copy, part, info.st_dev, info.st_ino, relative_directory))
+                        created_directories[relative_directory] = {
+                            "dev": info.st_dev, "ino": info.st_ino, "mode": info.st_mode,
+                        }
+                        os.fsync(fd)
                     except BaseException:
-                        os.close(parent_copy)
+                        if not any(item[0] == parent_copy for item in created):
+                            os.close(parent_copy)
                         raise
-                    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-                        os.close(parent_copy)
-                        raise AppError(409, "restore_path_unsafe", "A newly created parent directory is not safe.")
-                    created.append((parent_copy, part, info.st_dev, info.st_ino))
                 else:
+                    relative_directory = "/".join(parts[:index + 1])
                     if index >= len(expected_parents):
-                        raise AppError(409, "restore_preview_stale", "A parent directory appeared after preview.")
-                    expected = expected_parents[index]
-                    if (
-                        not stat.S_ISDIR(info.st_mode)
-                        or info.st_uid != os.geteuid()
-                        or info.st_mode & (0o022 | stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
-                        or info.st_dev != expected.get("dev")
-                        or info.st_ino != expected.get("ino")
-                        or info.st_mode != expected.get("mode")
-                    ):
-                        raise AppError(409, "restore_preview_stale", "A parent directory changed after preview.")
+                        expected_created = created_directories.get(relative_directory)
+                        if (
+                            expected_created is None
+                            or info.st_dev != expected_created.get("dev")
+                            or info.st_ino != expected_created.get("ino")
+                            or info.st_mode != expected_created.get("mode")
+                        ):
+                            raise AppError(409, "restore_preview_stale", "A parent directory appeared after preview.")
+                    else:
+                        expected = expected_parents[index]
+                        if (
+                            not stat.S_ISDIR(info.st_mode)
+                            or info.st_uid != os.geteuid()
+                            or info.st_mode & (0o022 | stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
+                            or info.st_dev != expected.get("dev")
+                            or info.st_ino != expected.get("ino")
+                            or info.st_mode != expected.get("mode")
+                        ):
+                            raise AppError(409, "restore_preview_stale", "A parent directory changed after preview.")
                 next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
                 opened = os.fstat(next_fd)
                 if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
@@ -279,11 +293,13 @@ class CheckpointRestoreService:
         except BaseException:
             os.close(fd)
             self._cleanup_created_parents(created)
+            for _fd, _name, _device, _inode, relative_directory in created:
+                created_directories.pop(relative_directory, None)
             raise
 
     @staticmethod
-    def _cleanup_created_parents(created: list[tuple[int, str, int, int]]) -> None:
-        for parent_fd, name, device, inode in reversed(created):
+    def _cleanup_created_parents(created: list[tuple[int, str, int, int, str]]) -> None:
+        for parent_fd, name, device, inode, _relative_directory in reversed(created):
             try:
                 info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) == (device, inode):
@@ -664,6 +680,30 @@ class CheckpointRestoreService:
                 (state, _json(result) if result is not None else None, preview_id),
             )
 
+    @staticmethod
+    def _state_matches_expected(
+        current: dict[str, Any],
+        expected: dict[str, Any],
+        path: str,
+        created_directories: dict[str, dict[str, int]],
+    ) -> bool:
+        current_core = {key: value for key, value in current.items() if key != "parents"}
+        expected_core = {key: value for key, value in expected.items() if key != "parents"}
+        if current_core != expected_core:
+            return False
+        expected_parents = expected.get("parents", [])
+        current_parents = current.get("parents", [])
+        if len(current_parents) < len(expected_parents) or current_parents[:len(expected_parents)] != expected_parents:
+            return False
+        parts = path.split("/")
+        for index in range(len(expected_parents), len(current_parents)):
+            relative_directory = "/".join(parts[:index + 1])
+            known = created_directories.get(relative_directory)
+            actual = current_parents[index]
+            if known is None or any(actual.get(key) != known.get(key) for key in ("dev", "ino", "mode")):
+                return False
+        return True
+
     def _apply_one(
         self,
         root: Path,
@@ -672,10 +712,12 @@ class CheckpointRestoreService:
         target: dict[str, str] | None,
         expected: dict[str, Any],
         object_format: str,
+        created_directories: dict[str, dict[str, int]],
     ) -> dict[str, Any]:
         current, _ = self._capture_path(root_fd, path, object_format, include_data=False)
-        if current != expected:
+        if not self._state_matches_expected(current, expected, path, created_directories):
             raise AppError(409, "restore_path_stale", "An affected path changed immediately before restore.", {"path": path})
+        expected = current
         parts = relative_parts(path, self.config.max_path_length)
         if target is None and current.get("kind") == "absent":
             return {"path": path, "status": "already_target", "action": "delete"}
@@ -690,7 +732,7 @@ class CheckpointRestoreService:
                 raise AppError(413, "restore_file_too_large", "The checkpoint file exceeds the per-file restore limit.", {"path": path})
             digest = hashlib.sha256(data).hexdigest()
 
-        created_parents: list[tuple[int, str, int, int]] = []
+        created_parents: list[tuple[int, str, int, int, str]] = []
         parent_fd = -1
         succeeded = False
         temp_name: str | None = None
@@ -701,12 +743,12 @@ class CheckpointRestoreService:
                     raise AppError(409, "restore_path_unsafe", "A restore parent directory is no longer safe.", {"path": path, "reason": problem})
             else:
                 parent_fd, created_parents = self._open_parent_for_write(
-                    root_fd, parts, expected.get("parents", [])
+                    root_fd, parts, expected.get("parents", []), created_directories
                 )
                 if created_parents:
                     after_parent_creation, _ = self._capture_path(root_fd, path, object_format, include_data=False)
-                    if after_parent_creation.get("kind") != "absent":
-                        raise AppError(409, "restore_path_stale", "The target path appeared while its parent directories were being created.", {"path": path})
+                    if not self._state_matches_expected(after_parent_creation, expected, path, created_directories):
+                        raise AppError(409, "restore_path_stale", "The target path or a parent directory changed while its parent directories were being created.", {"path": path})
                     expected = after_parent_creation
 
             name = parts[-1]
@@ -770,6 +812,8 @@ class CheckpointRestoreService:
                         os.close(created_fd)
                 else:
                     self._cleanup_created_parents(created_parents)
+                    for _fd, _name, _device, _inode, relative_directory in created_parents:
+                        created_directories.pop(relative_directory, None)
 
     def execute(
         self,
@@ -816,6 +860,7 @@ class CheckpointRestoreService:
 
             pre_restore_id: str | None = None
             outcomes: list[dict[str, Any]] = []
+            created_directories: dict[str, dict[str, int]] = {}
             try:
                 checkpoint = self.checkpoints.get(project_id, checkpoint_id)
                 if checkpoint["status"] != "complete" or checkpoint["checkpoint_commit_sha"] != payload["checkpoint_commit_sha"]:
@@ -878,7 +923,10 @@ class CheckpointRestoreService:
                             continue
                         target_entry = item.get("target")
                         try:
-                            result = self._apply_one(root, root_fd, path, target_entry, expected, payload["object_format"])
+                            result = self._apply_one(
+                                root, root_fd, path, target_entry, expected,
+                                payload["object_format"], created_directories,
+                            )
                             outcomes.append(result)
                         except Exception as exc:
                             outcomes.append({
