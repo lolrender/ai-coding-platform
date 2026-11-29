@@ -214,18 +214,34 @@ class OpenCodeHTTPClient:
             raise OpenCodeProtocolError("OpenCode session response did not contain a valid id.")
         return payload
 
-    def submit_prompt(self, session_id: str, text: str) -> None:
+    def submit_prompt(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        agent: str | None = None,
+        tools: dict[str, bool] | None = None,
+    ) -> None:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("OpenCode prompt must not be empty.")
         if len(text.encode("utf-8")) > 32 * 1024:
             raise ValueError("OpenCode prompt exceeds the 32 KiB UTF-8 limit.")
+        body: dict[str, object] = {"parts": [{"type": "text", "text": text}]}
+        if agent is not None:
+            if not isinstance(agent, str) or not agent or len(agent) > 128:
+                raise ValueError("OpenCode agent name is invalid.")
+            body["agent"] = agent
+        if tools is not None:
+            if not isinstance(tools, dict) or len(tools) > 256:
+                raise ValueError("OpenCode prompt tool filter is invalid.")
+            if any(
+                not isinstance(name, str) or not name or len(name) > 128 or not isinstance(enabled, bool)
+                for name, enabled in tools.items()
+            ):
+                raise ValueError("OpenCode prompt tool filter is malformed.")
+            body["tools"] = tools
         path = self._session_path(session_id, "/prompt_async")
-        self._json(
-            "POST",
-            path,
-            body={"parts": [{"type": "text", "text": text}]},
-            allow_empty=True,
-        )
+        self._json("POST", path, body=body, allow_empty=True)
 
     def agents(self) -> list[dict[str, object]]:
         payload = self._array(self._json("GET", "/agent"), "agent catalog")
@@ -238,31 +254,54 @@ class OpenCodeHTTPClient:
             agents.append(agent)
         return agents
 
-    def agent_tools(self, agent_name: str) -> dict[str, bool]:
+    def agent_permissions(self, agent_name: str) -> list[dict[str, str]]:
         if not isinstance(agent_name, str) or not agent_name or len(agent_name) > 128:
             raise ValueError("OpenCode agent name is invalid.")
         matches = [agent for agent in self.agents() if agent.get("name") == agent_name]
         if len(matches) != 1:
             raise OpenCodeProtocolError("OpenCode agent catalog did not contain exactly one matching agent.")
-        raw_tools = matches[0].get("tools")
-        if not isinstance(raw_tools, dict):
-            raise OpenCodeProtocolError("OpenCode agent did not expose a verifiable tool inventory.")
-        tools: dict[str, bool] = {}
-        for name, enabled in raw_tools.items():
-            if not isinstance(name, str) or not name or not isinstance(enabled, bool):
-                raise OpenCodeProtocolError("OpenCode agent tool inventory is malformed.")
-            tools[name] = enabled
-        return tools
+        raw_rules = matches[0].get("permission")
+        if not isinstance(raw_rules, list):
+            raise OpenCodeProtocolError("OpenCode agent did not expose a verifiable permission ruleset.")
+        rules: list[dict[str, str]] = []
+        for rule in raw_rules:
+            if not isinstance(rule, dict):
+                raise OpenCodeProtocolError("OpenCode agent permission ruleset is malformed.")
+            permission = rule.get("permission")
+            pattern = rule.get("pattern")
+            action = rule.get("action")
+            if (
+                not isinstance(permission, str)
+                or not isinstance(pattern, str)
+                or action not in {"allow", "deny", "ask"}
+            ):
+                raise OpenCodeProtocolError("OpenCode agent permission rule is malformed.")
+            rules.append({"permission": permission, "pattern": pattern, "action": action})
+        return rules
 
-    def verify_agent_tools(self, agent_name: str, allowed_tools: set[str]) -> None:
+    def verify_agent_default_deny(self, agent_name: str) -> None:
+        rules = self.agent_permissions(agent_name)
+        if not rules or rules[-1] != {"permission": "*", "pattern": "*", "action": "deny"}:
+            raise OpenCodeProtocolError("OpenCode agent does not end with a default-deny permission rule.")
+
+    def tool_ids(self) -> frozenset[str]:
+        payload = self._array(self._json("GET", "/experimental/tool/ids"), "tool ID catalog")
+        result: set[str] = set()
+        for item in payload:
+            if not isinstance(item, str) or not item or len(item) > 128 or item in result:
+                raise OpenCodeProtocolError("OpenCode tool ID catalog is malformed.")
+            result.add(item)
+        return frozenset(result)
+
+    def tool_filter(self, allowed_tools: set[str]) -> dict[str, bool]:
         if not isinstance(allowed_tools, set) or any(
             not isinstance(name, str) or not name for name in allowed_tools
         ):
             raise ValueError("OpenCode allowed tool set is invalid.")
-        inventory = self.agent_tools(agent_name)
-        enabled = {name for name, active in inventory.items() if active}
-        if enabled != allowed_tools:
-            raise OpenCodeProtocolError("OpenCode agent tool inventory does not match the platform allowlist.")
+        available = self.tool_ids()
+        if not allowed_tools.issubset(available):
+            raise OpenCodeProtocolError("An approved platform tool is missing from the OpenCode tool catalog.")
+        return {name: name in allowed_tools for name in sorted(available)}
 
     def mcp_status(self) -> dict[str, object]:
         return self._object(self._json("GET", "/mcp"), "MCP status")
@@ -303,7 +342,7 @@ class OpenCodeHTTPClient:
         result = self._json(
             "POST",
             path,
-            body={"reply": response},
+            body={"response": response},
             allow_empty=True,
         )
         if result is None:
