@@ -1224,6 +1224,7 @@ async function confirmCheckpointRestore() {
         "restore_recovery_required",
         "restore_stopped_with_recovery_point",
         "restore_recovery_checkpoint_incomplete",
+        "restore_recovery_checkpoint_failed",
         "restore_recovery_coverage_incomplete",
       ].includes(error.code)) {
         await loadCheckpoints();
