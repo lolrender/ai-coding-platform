@@ -1,0 +1,1021 @@
+import { ApiError, request } from "./api.js";
+
+const el = {
+  loginView: document.querySelector("#login-view"),
+  appView: document.querySelector("#app-view"),
+  loginForm: document.querySelector("#login-form"),
+  loginButton: document.querySelector("#login-button"),
+  tokenInput: document.querySelector("#token-input"),
+  connectionStatus: document.querySelector("#connection-status"),
+  projectList: document.querySelector("#project-list"),
+  projectEmpty: document.querySelector("#project-empty"),
+  projectForm: document.querySelector("#project-form"),
+  projectPath: document.querySelector("#project-path"),
+  previewButton: document.querySelector("#preview-button"),
+  previewPanel: document.querySelector("#preview-panel"),
+  previewPath: document.querySelector("#preview-path"),
+  previewWarning: document.querySelector("#preview-warning"),
+  registerButton: document.querySelector("#register-button"),
+  cancelPreview: document.querySelector("#cancel-preview"),
+  fileCount: document.querySelector("#file-count"),
+  breadcrumbs: document.querySelector("#breadcrumbs"),
+  fileList: document.querySelector("#file-list"),
+  fileEmpty: document.querySelector("#file-empty"),
+  removeProject: document.querySelector("#remove-project"),
+  viewerProject: document.querySelector("#viewer-project"),
+  viewerTitle: document.querySelector("#viewer-title"),
+  viewerMeta: document.querySelector("#viewer-meta"),
+  welcomePanel: document.querySelector("#welcome-panel"),
+  fileContent: document.querySelector("#file-content"),
+  viewerNote: document.querySelector("#viewer-note"),
+  errorBanner: document.querySelector("#error-banner"),
+  editorHost: document.querySelector("#editor-host"),
+  saveButton: document.querySelector("#save-button"),
+  dirtyIndicator: document.querySelector("#dirty-indicator"),
+  conflictDialog: document.querySelector("#conflict-dialog"),
+  conflictTitle: document.querySelector("#conflict-title"),
+  conflictMessage: document.querySelector("#conflict-message"),
+  conflictReload: document.querySelector("#conflict-reload"),
+  conflictOverwrite: document.querySelector("#conflict-overwrite"),
+  conflictCancel: document.querySelector("#conflict-cancel"),
+};
+
+const state = {
+  csrf: null,
+  projects: [],
+  selectedProject: null,
+  currentDir: "",
+  currentFile: null,
+  entries: [],
+  truncated: false,
+  preview: null,
+  events: null,
+  refreshTimer: null,
+  editor: null,
+  editorAvailable: false,
+  editorMode: null,
+  dirty: false,
+  saving: false,
+  fileInfo: null,
+  statPollTimer: null,
+  lastStat: null,
+  conflictType: null,
+  pollInFlight: false,
+  pollToken: 0,
+  lastNotifiedStatSha: null,
+};
+
+function setStatus(text, kind) {
+  el.connectionStatus.textContent = text;
+  el.connectionStatus.className = `status status-${kind}`;
+}
+
+function showError(error) {
+  const code = error instanceof ApiError && error.code ? ` (${error.code})` : "";
+  el.errorBanner.textContent = `${error.message}${code}`;
+  el.errorBanner.hidden = false;
+}
+
+function hideError() {
+  el.errorBanner.hidden = true;
+  el.errorBanner.textContent = "";
+}
+
+function detectMode(name) {
+  if (typeof name !== "string") return null;
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "javascript";
+  if (lower.endsWith(".py")) return "python";
+  return "text";
+}
+
+function initEditor() {
+  if (state.editor || typeof CodeMirror === "undefined") {
+    if (typeof CodeMirror === "undefined") {
+      state.editorAvailable = false;
+    }
+    return;
+  }
+  try {
+    state.editor = CodeMirror(el.editorHost, {
+      value: "",
+      lineNumbers: true,
+      indentUnit: 4,
+      tabSize: 4,
+    });
+    state.editorAvailable = true;
+    state.editor.on("change", () => {
+      if (state.saving) return;
+      const isDirty = state.editor.getValue() !== (state.fileInfo ? state.fileInfo.loadedContent : "");
+      state.dirty = isDirty;
+      updateDirtyState();
+    });
+  } catch {
+    state.editorAvailable = false;
+    state.editor = null;
+  }
+}
+
+function updateDirtyState() {
+  if (!el.saveButton || !el.dirtyIndicator) return;
+  if (state.dirty && state.fileInfo && state.fileInfo.editable && state.editorAvailable) {
+    el.saveButton.disabled = false;
+    el.dirtyIndicator.hidden = false;
+  } else if (state.dirty && state.fileInfo && state.fileInfo.editable && !state.editorAvailable) {
+    el.saveButton.disabled = true;
+    el.dirtyIndicator.hidden = false;
+  } else {
+    el.saveButton.disabled = true;
+    el.dirtyIndicator.hidden = true;
+  }
+}
+
+function setEditorMode(name) {
+  if (!state.editor || !state.editorAvailable) return;
+  const mode = detectMode(name);
+  state.editorMode = mode;
+  try {
+    if (mode === "javascript") {
+      state.editor.setOption("mode", "javascript");
+    } else if (mode === "python") {
+      state.editor.setOption("mode", "python");
+    } else {
+      state.editor.setOption("mode", null);
+    }
+  } catch {
+    // keep default
+  }
+}
+
+function showConflict(type, message) {
+  state.conflictType = type;
+  if (el.conflictTitle) el.conflictTitle.textContent = type === "identity" ? "File identity changed" : "File changed";
+  if (el.conflictMessage) el.conflictMessage.textContent = message || "";
+  if (el.conflictOverwrite) {
+    if (type === "identity") {
+      el.conflictOverwrite.hidden = true;
+    } else {
+      el.conflictOverwrite.hidden = false;
+    }
+  }
+  if (el.conflictDialog) el.conflictDialog.hidden = false;
+}
+
+function hideConflict() {
+  if (el.conflictDialog) el.conflictDialog.hidden = true;
+  state.conflictType = null;
+}
+
+function setBusy(button, busy) {
+  button.disabled = busy;
+  button.setAttribute("aria-busy", String(busy));
+}
+
+function formatSize(bytes) {
+  if (typeof bytes !== "number") {
+    return "";
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KiB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+async function api(method, path, body) {
+  const headers = {};
+  if (state.csrf) {
+    headers["X-CSRF-Token"] = state.csrf;
+  }
+  try {
+    return await request(method, path, { body, headers });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      handleSessionExpired();
+    }
+    throw error;
+  }
+}
+
+function handleSessionExpired() {
+  showLogin("Session expired. Restart the server to issue a new startup token.");
+}
+
+function showLogin(message) {
+  closeEvents();
+  if (typeof stopPolling === "function") stopPolling();
+  state.csrf = null;
+  state.projects = [];
+  state.selectedProject = null;
+  state.currentDir = "";
+  state.currentFile = null;
+  state.entries = [];
+  state.truncated = false;
+  state.preview = null;
+  state.dirty = false;
+  state.fileInfo = null;
+  state.lastStat = null;
+  state.lastNotifiedStatSha = null;
+  state.pollToken += 1;
+  hideConflict();
+  if (typeof updateDirtyState === "function") updateDirtyState();
+  el.appView.hidden = true;
+  el.loginView.hidden = false;
+  el.previewPanel.hidden = true;
+  el.projectPath.value = "";
+  el.tokenInput.value = "";
+  setStatus(message || "Signed out", "idle");
+  window.setTimeout(() => el.tokenInput.focus(), 0);
+}
+
+function showWorkspace() {
+  el.loginView.hidden = true;
+  el.appView.hidden = false;
+  setStatus("Connected", "ok");
+  initEditor();
+  if (typeof startPolling === "function") startPolling();
+}
+
+async function loadBootstrap() {
+  const data = await request("GET", "/api/bootstrap");
+  state.csrf = data.csrf_token;
+  state.projects = data.projects;
+  showWorkspace();
+  renderProjects();
+  if (state.projects.length > 0) {
+    await selectProject(state.projects[0], true);
+  } else {
+    clearSelection();
+  }
+  if (el.appView.hidden) {
+    return;
+  }
+  connectEvents();
+  setStatus("Live", "ok");
+}
+
+async function login(event) {
+  event.preventDefault();
+  hideError();
+  const token = el.tokenInput.value.trim();
+  if (!token) {
+    showError(new Error("Enter the startup token from the terminal."));
+    el.tokenInput.focus();
+    return;
+  }
+  setBusy(el.loginButton, true);
+  try {
+    await request("POST", "/api/auth/check", { body: { token } });
+    await loadBootstrap();
+    el.tokenInput.value = "";
+  } catch (error) {
+    showError(error);
+    el.tokenInput.select();
+  } finally {
+    setBusy(el.loginButton, false);
+  }
+}
+
+function renderProjects() {
+  el.projectList.replaceChildren();
+  for (const project of state.projects) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "project-button";
+    if (state.selectedProject && state.selectedProject.id === project.id) {
+      button.classList.add("active");
+      button.setAttribute("aria-current", "true");
+    }
+    button.title = project.path;
+
+    const name = document.createElement("span");
+    name.className = "project-name";
+    name.textContent = project.name;
+
+    const path = document.createElement("span");
+    path.className = "project-path";
+    path.textContent = project.path;
+
+    button.append(name, path);
+    button.addEventListener("click", () => {
+      void selectProject(project, true);
+    });
+    item.append(button);
+    el.projectList.append(item);
+  }
+  el.projectEmpty.hidden = state.projects.length > 0;
+}
+
+async function loadProjects() {
+  const data = await api("GET", "/api/projects");
+  state.projects = data.projects;
+  if (state.selectedProject) {
+    const current = state.projects.find((project) => project.id === state.selectedProject.id);
+    if (current) {
+      state.selectedProject = current;
+    } else {
+      clearSelection();
+    }
+  }
+  renderProjects();
+}
+
+async function selectProject(project, markOpened) {
+  hideError();
+  state.selectedProject = project;
+  state.currentDir = "";
+  state.currentFile = null;
+  state.entries = [];
+  state.truncated = false;
+  renderProjects();
+  renderBreadcrumbs();
+  renderFiles();
+  resetViewer();
+  el.viewerProject.textContent = project.name;
+  el.removeProject.hidden = false;
+  if (markOpened) {
+    try {
+      const data = await api("POST", `/api/projects/${project.id}/open`);
+      state.selectedProject = data.project;
+      renderProjects();
+    } catch (error) {
+      showError(error);
+    }
+  }
+  await loadDirectory("");
+}
+
+async function loadDirectory(path) {
+  if (!state.selectedProject) {
+    return;
+  }
+  hideError();
+  try {
+    const project = state.selectedProject;
+    const data = await api(
+      "GET",
+      `/api/projects/${project.id}/files?path=${encodeURIComponent(path)}`,
+    );
+    state.currentDir = data.path;
+    state.currentFile = null;
+    state.entries = data.entries;
+    state.truncated = data.truncated;
+    renderBreadcrumbs();
+    renderFiles();
+    resetViewer();
+    el.viewerProject.textContent = project.name;
+    el.viewerTitle.textContent = "Choose a file";
+    el.viewerMeta.textContent = data.truncated
+      ? `Showing first ${data.entries.length} entries`
+      : `${data.entries.length} entries`;
+    el.fileCount.textContent = data.truncated ? `${data.entries.length}+` : String(data.entries.length);
+    el.fileEmpty.hidden = data.entries.length > 0;
+    if (data.entries.length === 0) {
+      el.fileEmpty.textContent = "This directory is empty.";
+    }
+    el.removeProject.hidden = false;
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function renderBreadcrumbs() {
+  el.breadcrumbs.replaceChildren();
+  if (!state.selectedProject) {
+    return;
+  }
+  const segments = state.currentDir ? state.currentDir.split("/") : [];
+  const root = document.createElement("button");
+  root.type = "button";
+  root.className = "crumb";
+  root.textContent = state.selectedProject.name;
+  root.addEventListener("click", () => {
+    void loadDirectory("");
+  });
+  el.breadcrumbs.append(root);
+
+  let cumulative = "";
+  for (const segment of segments) {
+    cumulative = cumulative ? `${cumulative}/${segment}` : segment;
+    const separator = document.createElement("span");
+    separator.className = "crumb-separator";
+    separator.textContent = "/";
+    separator.setAttribute("aria-hidden", "true");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "crumb";
+    button.textContent = segment;
+    const target = cumulative;
+    button.addEventListener("click", () => {
+      void loadDirectory(target);
+    });
+    el.breadcrumbs.append(separator, button);
+  }
+}
+
+function renderFiles() {
+  el.fileList.replaceChildren();
+  if (!state.selectedProject) {
+    el.fileEmpty.hidden = false;
+    el.fileEmpty.textContent = "Select a project to browse its files.";
+    el.fileCount.textContent = "";
+    return;
+  }
+  for (const entry of state.entries) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "file-button";
+    if (state.currentFile === entry.path) {
+      button.classList.add("active");
+      button.setAttribute("aria-current", "true");
+    }
+
+    const badge = document.createElement("span");
+    badge.className = entry.type === "directory" ? "file-badge directory" : "file-badge";
+    badge.textContent = entry.type === "directory" ? "DIR" : "FILE";
+
+    const name = document.createElement("span");
+    name.className = "file-name";
+    name.textContent = entry.name;
+
+    const size = document.createElement("span");
+    size.className = "file-size";
+    size.textContent = entry.type === "directory" ? "" : formatSize(entry.size);
+
+    button.append(badge, name, size);
+    if (entry.type === "directory") {
+      button.title = `Open ${entry.name}`;
+      button.addEventListener("click", () => {
+        void loadDirectory(entry.path);
+      });
+    } else {
+      button.title = `Read ${entry.name}`;
+      button.addEventListener("click", () => {
+        void openFile(entry.path);
+      });
+    }
+    item.append(button);
+    el.fileList.append(item);
+  }
+  el.fileEmpty.hidden = state.entries.length > 0;
+  if (state.entries.length === 0) {
+    el.fileEmpty.textContent = "This directory is empty.";
+  }
+}
+
+async function openFile(path) {
+  hideError();
+  if (!state.selectedProject) {
+    return;
+  }
+  try {
+    const project = state.selectedProject;
+    if (state.dirty && !window.confirm("You have unsaved changes. Discard them and open another file?")) {
+      return;
+    }
+    state.pollToken += 1;
+    const token = state.pollToken;
+    initEditor();
+    let stat = null;
+    try {
+      stat = await api("GET", `/api/projects/${project.id}/file/stat?path=${encodeURIComponent(path)}`);
+    } catch {}
+    const data = await api(
+      "GET",
+      `/api/projects/${project.id}/file?path=${encodeURIComponent(path)}`,
+    );
+    if (token !== state.pollToken) return;
+    state.currentFile = data.path;
+    state.lastStat = stat;
+    state.lastNotifiedStatSha = stat && stat.sha256 ? stat.sha256 : null;
+    state.fileInfo = {
+      path: data.path,
+      content: data.content,
+      loadedContent: data.content,
+      sha256: stat && stat.sha256 ? stat.sha256 : null,
+      editable: stat ? !!stat.editable : true,
+      size: data.size,
+    };
+    state.dirty = false;
+    hideConflict();
+    renderFiles();
+    el.viewerProject.textContent = project.name;
+    el.viewerTitle.textContent = data.path;
+    el.viewerMeta.textContent = formatSize(data.size);
+    el.welcomePanel.hidden = true;
+    if (state.editorAvailable && state.editor && state.fileInfo.editable) {
+      el.editorHost.hidden = false;
+      el.fileContent.hidden = true;
+      setEditorMode(data.path);
+      state.saving = true;
+      state.editor.setValue(data.content || "");
+      state.saving = false;
+      el.viewerNote.hidden = (data.content || "").length > 0;
+      if ((data.content || "").length === 0) {
+        el.viewerNote.textContent = "This file is empty.";
+        el.viewerNote.hidden = false;
+      } else {
+        el.viewerNote.hidden = true;
+      }
+    } else {
+      el.editorHost.hidden = true;
+      el.fileContent.hidden = false;
+      el.fileContent.textContent = data.content || "";
+      el.viewerNote.hidden = (data.content || "").length > 0;
+      if ((data.content || "").length === 0) {
+        el.viewerNote.textContent = state.editorAvailable ? "This file is empty." : "Editor unavailable. Read-only view.";
+        el.viewerNote.hidden = false;
+      } else if (!state.editorAvailable) {
+        el.viewerNote.textContent = "CodeMirror unavailable. Showing read-only content.";
+        el.viewerNote.hidden = false;
+      } else {
+        el.viewerNote.hidden = true;
+      }
+    }
+    updateDirtyState();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+window.addEventListener("beforeunload", (e) => {
+  if (state.dirty) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+
+function resetViewer() {
+  el.fileContent.hidden = true;
+  el.fileContent.textContent = "";
+  if (el.editorHost) el.editorHost.hidden = true;
+  if (state.editor) {
+    try { state.editor.setValue(""); } catch {}
+  }
+  el.viewerNote.hidden = true;
+  el.welcomePanel.hidden = false;
+  state.currentFile = null;
+  state.dirty = false;
+  state.fileInfo = null;
+  state.lastStat = null;
+  state.lastNotifiedStatSha = null;
+  state.pollToken += 1;
+  if (typeof stopPolling === "function") stopPolling();
+  hideConflict();
+  updateDirtyState();
+}
+
+function clearSelection() {
+  state.selectedProject = null;
+  state.currentDir = "";
+  state.currentFile = null;
+  state.entries = [];
+  state.truncated = false;
+  renderProjects();
+  renderBreadcrumbs();
+  renderFiles();
+  state.pollToken += 1;
+  if (typeof stopPolling === "function") stopPolling();
+  resetViewer();
+  el.viewerProject.textContent = "No project selected";
+  el.viewerTitle.textContent = "Choose a file";
+  el.viewerMeta.textContent = "";
+  el.removeProject.hidden = true;
+  el.fileCount.textContent = "";
+}
+
+async function previewProject(event) {
+  event.preventDefault();
+  hideError();
+  const path = el.projectPath.value.trim();
+  if (!path) {
+    el.projectPath.focus();
+    return;
+  }
+  setBusy(el.previewButton, true);
+  try {
+    const data = await api("POST", "/api/projects/preview", { path });
+    state.preview = { ...data, raw_path: path };
+    el.previewPath.textContent = data.canonical_path;
+    if (data.duplicate) {
+      el.previewWarning.textContent = "This directory is already registered.";
+      el.registerButton.disabled = true;
+    } else {
+      el.previewWarning.textContent = "Confirm that this exact canonical directory is the one you intend to register.";
+      el.registerButton.disabled = false;
+    }
+    el.previewPanel.hidden = false;
+    el.registerButton.focus();
+  } catch (error) {
+    showError(error);
+  } finally {
+    setBusy(el.previewButton, false);
+  }
+}
+
+async function registerProject() {
+  if (!state.preview || state.preview.duplicate) {
+    return;
+  }
+  hideError();
+  setBusy(el.registerButton, true);
+  try {
+    const data = await api("POST", "/api/projects", {
+      path: state.preview.raw_path,
+      confirmed_path: state.preview.canonical_path,
+      confirm: true,
+    });
+    state.preview = null;
+    el.previewPanel.hidden = true;
+    el.previewPath.textContent = "";
+    el.previewWarning.textContent = "";
+    el.projectPath.value = "";
+    await loadProjects();
+    const project = data.project;
+    if (project) {
+      await selectProject(project, false);
+    }
+  } catch (error) {
+    showError(error);
+  } finally {
+    setBusy(el.registerButton, false);
+  }
+}
+
+function cancelPreview() {
+  state.preview = null;
+  el.previewPanel.hidden = true;
+  el.previewPath.textContent = "";
+  el.previewWarning.textContent = "";
+  el.registerButton.disabled = false;
+  el.projectPath.focus();
+}
+
+async function removeSelectedProject() {
+  const project = state.selectedProject;
+  if (!project) {
+    return;
+  }
+  const confirmed = window.confirm(
+    `Remove "${project.name}" from the list? Files on disk will not be changed.`,
+  );
+  if (!confirmed) {
+    return;
+  }
+  hideError();
+  setBusy(el.removeProject, true);
+  try {
+    await api("DELETE", `/api/projects/${project.id}`);
+    clearSelection();
+    await loadProjects();
+  } catch (error) {
+    showError(error);
+  } finally {
+    setBusy(el.removeProject, false);
+  }
+}
+
+function connectEvents() {
+  if (state.events) {
+    return;
+  }
+  const source = new EventSource("/api/events");
+  state.events = source;
+  source.onopen = () => {
+    if (state.events === source) {
+      setStatus("Live", "ok");
+    }
+  };
+  source.onerror = () => {
+    if (state.events === source) {
+      setStatus("Reconnecting", "warn");
+    }
+  };
+  source.addEventListener("project.added", scheduleProjectRefresh);
+  source.addEventListener("project.opened", scheduleProjectRefresh);
+  source.addEventListener("project.removed", (event) => {
+    const data = parseEventData(event);
+    if (data && state.selectedProject && data.payload && data.payload.id === state.selectedProject.id) {
+      clearSelection();
+    }
+    scheduleProjectRefresh();
+  });
+  source.addEventListener("events.gap", () => {
+    void refreshAll();
+  });
+  source.addEventListener("auth.expired", () => {
+    showLogin("Session expired. Restart the server to issue a new startup token.");
+  });
+}
+
+function closeEvents() {
+  if (state.events) {
+    state.events.close();
+    state.events = null;
+  }
+}
+
+function parseEventData(event) {
+  try {
+    return JSON.parse(event.data);
+  } catch {
+    return null;
+  }
+}
+
+function scheduleProjectRefresh() {
+  if (state.refreshTimer) {
+    window.clearTimeout(state.refreshTimer);
+  }
+  state.refreshTimer = window.setTimeout(() => {
+    state.refreshTimer = null;
+    void loadProjects().catch(showError);
+  }, 100);
+}
+
+async function refreshAll() {
+  try {
+    await loadProjects();
+    if (state.selectedProject) {
+      const file = state.currentFile;
+      await loadDirectory(state.currentDir);
+      if (file) {
+        await openFile(file);
+      }
+    }
+  } catch (error) {
+    showError(error);
+  }
+}
+
+el.loginForm.addEventListener("submit", login);
+el.projectForm.addEventListener("submit", previewProject);
+el.registerButton.addEventListener("click", registerProject);
+el.cancelPreview.addEventListener("click", cancelPreview);
+el.removeProject.addEventListener("click", removeSelectedProject);
+async function doSave() {
+  if (!state.fileInfo || !state.selectedProject) return;
+  if (!state.editorAvailable || !state.editor) {
+    showError(new ApiError(0, "editor_unavailable", "CodeMirror is unavailable. Cannot save."));
+    return;
+  }
+  if (!state.dirty || state.saving) return;
+  const content = state.editor.getValue();
+  const baseSha = state.fileInfo.sha256;
+  if (!baseSha) {
+    showError(new ApiError(400, "missing_base_sha256", "Missing base hash for save."));
+    return;
+  }
+  state.saving = true;
+  if (el.saveButton) el.saveButton.disabled = true;
+  try {
+    const res = await api(
+      "PUT",
+      `/api/projects/${state.selectedProject.id}/file?path=${encodeURIComponent(state.fileInfo.path)}`,
+      { content, base_sha256: baseSha },
+    );
+    state.fileInfo.loadedContent = content;
+    state.fileInfo.sha256 = res.sha256;
+    state.fileInfo.size = res.size;
+    state.dirty = false;
+    state.lastStat = { sha256: res.sha256, size: res.size, mtime_ns: res.mtime_ns, path: res.path };
+    state.lastNotifiedStatSha = res.sha256;
+    hideConflict();
+    el.viewerMeta.textContent = formatSize(res.size);
+    state.saving = false;
+    updateDirtyState();
+    try {
+      const st = await api("GET", `/api/projects/${state.selectedProject.id}/file/stat?path=${encodeURIComponent(state.fileInfo.path)}`);
+      state.lastStat = st;
+      if (st && st.sha256) {
+        state.fileInfo.sha256 = st.sha256;
+        state.lastNotifiedStatSha = st.sha256;
+      }
+    } catch {}
+  } catch (error) {
+    state.saving = false;
+    updateDirtyState();
+    if (error instanceof ApiError && error.status === 409 && error.code === "file_conflict") {
+      showConflict("conflict", error.message || "The file changed on disk since it was loaded.");
+      return;
+    }
+    if (error instanceof ApiError && error.status === 409 && error.code === "file_identity_changed") {
+      showConflict("identity", error.message || "The file identity changed on disk.");
+      return;
+    }
+    showError(error);
+  }
+}
+
+async function overwriteCurrentFile() {
+  if (!state.fileInfo || !state.selectedProject) return;
+  if (!state.editorAvailable || !state.editor) {
+    showError(new ApiError(0, "editor_unavailable", "CodeMirror is unavailable. Cannot overwrite."));
+    return;
+  }
+  const content = state.editor.getValue();
+  const baseSha = state.fileInfo.sha256 || "0".repeat(64);
+  state.saving = true;
+  if (el.saveButton) el.saveButton.disabled = true;
+  try {
+    const res = await api(
+      "PUT",
+      `/api/projects/${state.selectedProject.id}/file?path=${encodeURIComponent(state.fileInfo.path)}`,
+      { content, base_sha256: baseSha, resolution: "overwrite" },
+    );
+    state.fileInfo.loadedContent = content;
+    state.fileInfo.sha256 = res.sha256;
+    state.fileInfo.size = res.size;
+    state.dirty = false;
+    state.lastStat = { sha256: res.sha256, size: res.size, mtime_ns: res.mtime_ns, path: res.path };
+    state.lastNotifiedStatSha = res.sha256;
+    hideConflict();
+    el.viewerMeta.textContent = formatSize(res.size);
+    state.saving = false;
+    updateDirtyState();
+    try {
+      const st = await api("GET", `/api/projects/${state.selectedProject.id}/file/stat?path=${encodeURIComponent(state.fileInfo.path)}`);
+      state.lastStat = st;
+      if (st && st.sha256) {
+        state.fileInfo.sha256 = st.sha256;
+        state.lastNotifiedStatSha = st.sha256;
+      }
+    } catch {}
+  } catch (error) {
+    state.saving = false;
+    updateDirtyState();
+    if (error instanceof ApiError && error.status === 409 && error.code === "file_identity_changed") {
+      showConflict("identity", error.message || "The file identity changed on disk.");
+      return;
+    }
+    showError(error);
+  }
+}
+
+async function reloadCurrentFile(discard) {
+  if (!state.fileInfo || !state.selectedProject) return;
+  if (discard && state.dirty && !window.confirm("Reload from disk will discard your unsaved changes. Continue?")) {
+    return;
+  }
+  hideConflict();
+  try {
+    const path = state.fileInfo.path;
+    const project = state.selectedProject;
+    state.pollToken += 1;
+    const token = state.pollToken;
+    let stat = null;
+    try {
+      stat = await api("GET", `/api/projects/${project.id}/file/stat?path=${encodeURIComponent(path)}`);
+    } catch {}
+    const data = await api("GET", `/api/projects/${project.id}/file?path=${encodeURIComponent(path)}`);
+    if (token !== state.pollToken) return;
+    if (!state.fileInfo || state.currentFile !== path) return;
+    state.fileInfo.content = data.content;
+    state.fileInfo.loadedContent = data.content;
+    state.fileInfo.sha256 = stat && stat.sha256 ? stat.sha256 : null;
+    state.lastStat = stat;
+    state.lastNotifiedStatSha = stat && stat.sha256 ? stat.sha256 : null;
+    if (state.editor && state.editorAvailable) {
+      state.saving = true;
+      state.editor.setValue(data.content || "");
+      state.saving = false;
+    } else {
+      el.fileContent.textContent = data.content || "";
+    }
+    state.dirty = false;
+    el.viewerMeta.textContent = formatSize(data.size);
+    updateDirtyState();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+if (el.saveButton) {
+  el.saveButton.addEventListener("click", () => void doSave());
+}
+if (el.conflictReload) {
+  el.conflictReload.addEventListener("click", () => { hideConflict(); void reloadCurrentFile(true); });
+}
+if (el.conflictOverwrite) {
+  el.conflictOverwrite.addEventListener("click", () => { hideConflict(); void overwriteCurrentFile(); });
+}
+if (el.conflictCancel) {
+  el.conflictCancel.addEventListener("click", () => hideConflict());
+}
+
+void boot();
+
+async function boot() {
+  setStatus("Checking session", "idle");
+  try {
+    const status = await request("GET", "/api/auth/status");
+    if (status.authenticated) {
+      await loadBootstrap();
+    } else {
+      showLogin();
+    }
+  } catch (error) {
+    showError(error);
+    showLogin();
+  }
+}
+
+
+let _pollInterval = null;
+let _pollVisHandler = null;
+let _pollFocusHandler = null;
+
+function startPolling() {
+  stopPolling();
+  _pollVisHandler = function() {
+    if (!document.hidden) {
+      void pollStat();
+    }
+  };
+  _pollFocusHandler = function() {
+    if (!document.hidden) {
+      void pollStat();
+    }
+  };
+  try { document.addEventListener("visibilitychange", _pollVisHandler); } catch {}
+  try { window.addEventListener("focus", _pollFocusHandler); } catch {}
+  _pollInterval = window.setInterval(function() { void pollStat(); }, 5000);
+}
+
+function stopPolling() {
+  if (_pollInterval) {
+    try { window.clearInterval(_pollInterval); } catch {}
+    _pollInterval = null;
+  }
+  if (_pollVisHandler) {
+    try { document.removeEventListener("visibilitychange", _pollVisHandler); } catch {}
+    _pollVisHandler = null;
+  }
+  if (_pollFocusHandler) {
+    try { window.removeEventListener("focus", _pollFocusHandler); } catch {}
+    _pollFocusHandler = null;
+  }
+}
+
+async function pollStat() {
+  if (typeof document !== "undefined" && document.hidden) return;
+  if (!state.fileInfo || !state.selectedProject || !state.currentFile) return;
+  if (state.pollInFlight) return;
+  const projectId = state.selectedProject.id;
+  const filePath = state.currentFile;
+  const token = state.pollToken;
+  state.pollInFlight = true;
+  try {
+    const st = await api("GET", "/api/projects/" + projectId + "/file/stat?path=" + encodeURIComponent(filePath));
+    if (token !== state.pollToken) return;
+    if (!state.fileInfo || state.currentFile !== filePath) return;
+    if (!st || !st.sha256) {
+      state.lastStat = st;
+      return;
+    }
+    var lastSha = null;
+    if (state.lastStat && state.lastStat.sha256) lastSha = state.lastStat.sha256;
+    else if (state.fileInfo.sha256) lastSha = state.fileInfo.sha256;
+    if (!lastSha) {
+      state.lastStat = st;
+      if (st.sha256) {
+        state.fileInfo.sha256 = st.sha256;
+        state.lastNotifiedStatSha = st.sha256;
+      }
+      return;
+    }
+    if (lastSha !== st.sha256) {
+      if (state.lastNotifiedStatSha === st.sha256) {
+        state.lastStat = st;
+        if (st.sha256) state.fileInfo.sha256 = st.sha256;
+        return;
+      }
+      if (state.dirty) {
+        state.lastStat = st;
+        if (st.sha256) state.fileInfo.sha256 = st.sha256;
+        state.lastNotifiedStatSha = st.sha256;
+        showError(new ApiError(409, "file_conflict", "File changed on disk. Save may conflict."));
+      } else {
+        state.lastStat = st;
+        if (st.sha256) state.fileInfo.sha256 = st.sha256;
+        state.lastNotifiedStatSha = st.sha256;
+        if (typeof window !== "undefined" && window.confirm && window.confirm("File changed on disk. Reload from disk?")) {
+          await reloadCurrentFile(false);
+        }
+      }
+      return;
+    }
+    state.lastStat = st;
+    if (st.sha256) {
+      state.fileInfo.sha256 = st.sha256;
+    }
+  } catch (e) {
+    // ignore
+  } finally {
+    state.pollInFlight = false;
+  }
+}
