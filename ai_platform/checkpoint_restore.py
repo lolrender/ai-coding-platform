@@ -1097,8 +1097,7 @@ class CheckpointRestoreService:
                             "paths": [], "next_path": None,
                             "files_may_have_changed": False,
                         })
-                        pre_restore = self.checkpoints.create(project_id, checkpoint_id=pre_restore_id)
-                        recovery_checkpoint_created = True
+                        self.checkpoints.create(project_id, checkpoint_id=pre_restore_id)
                         verified_recovery = self.checkpoints.get(project_id, pre_restore_id)
                         if verified_recovery["status"] != "complete":
                             raise AppError(409, "restore_recovery_checkpoint_incomplete", "The pre-restore recovery checkpoint is incomplete; no files were changed.", {"checkpoint_id": pre_restore_id})
@@ -1117,6 +1116,7 @@ class CheckpointRestoreService:
                                 "The pre-restore checkpoint did not capture every existing file that this restore would overwrite or delete. No project files were changed.",
                                 {"checkpoint_id": pre_restore_id, "paths": uncovered[:100]},
                             )
+                        recovery_checkpoint_created = True
                         restore_phase = "recovery_checkpoint_ready"
                         self._record_progress(preview_id, {
                             "status": "executing", "phase": restore_phase,
@@ -1239,10 +1239,11 @@ class CheckpointRestoreService:
                         "project_id": project_id,
                         "checkpoint_id": checkpoint_id,
                         "pre_restore_checkpoint_id": pre_restore_id,
+                        "recovery_checkpoint_available": recovery_checkpoint_created,
                         "paths": outcomes,
                         "index_preserved": repository_after["index_sha256"] == payload["index_sha256"],
                         "head_preserved": repository_after["head"] == payload["head"] and repository_after["branch"] == payload["branch"],
-                        "recovery_note": ("The pre-restore checkpoint covers supported working-tree bytes only; it does not restore the Git index or staged/unstaged distinction." if pre_restore_id else "No project files were written; unapproved conflicts were skipped."),
+                        "recovery_note": ("The pre-restore checkpoint covers supported working-tree bytes only; it does not restore the Git index or staged/unstaged distinction." if recovery_checkpoint_created else "No complete recovery checkpoint was available; no restore files were written unless the result reports otherwise."),
                     }
                     self._mark_preview(preview_id, "failed" if failed else "consumed", result)
                     return result
@@ -1264,12 +1265,17 @@ class CheckpointRestoreService:
                     and repository_state["branch"] == payload["branch"]
                     if repository_state is not None else None
                 )
-                files_may_have_changed = any(item.get("status") in {"applied", "failed"} for item in outcomes)
+                files_may_have_changed = (
+                    any(item.get("status") in {"applied", "failed"} for item in outcomes)
+                    or (restore_phase == "applying" and recovery_checkpoint_created)
+                )
                 result = {
                     "status": "failed",
                     "project_id": project_id,
                     "checkpoint_id": checkpoint_id,
                     "pre_restore_checkpoint_id": pre_restore_id,
+                    "recovery_checkpoint_available": recovery_checkpoint_created,
+                    "phase": restore_phase,
                     "paths": outcomes,
                     "error": getattr(exc, "code", "restore_failed"),
                     "message": getattr(exc, "message", str(exc) or "Restore was stopped before completion."),
@@ -1281,7 +1287,7 @@ class CheckpointRestoreService:
                     self._mark_preview(preview_id, "failed", result)
                 except Exception:
                     pass
-                if pre_restore_id is not None:
+                if pre_restore_id is not None and recovery_checkpoint_created:
                     raise AppError(
                         500 if files_may_have_changed else 409,
                         "restore_recovery_required" if files_may_have_changed else "restore_stopped_with_recovery_point",
