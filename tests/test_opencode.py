@@ -153,7 +153,8 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
         OpenCodeFixtureHandler.requests = []
         OpenCodeFixtureHandler.reject_auth = False
         OpenCodeFixtureHandler.health_version = "1.19.4"
-        OpenCodeFixtureHandler.agent_tools_data = {"bash": False, "read": False, "platform_read": True}
+        OpenCodeFixtureHandler.agent_permission_data = [{"permission": "*", "pattern": "*", "action": "deny"}]
+        OpenCodeFixtureHandler.tool_ids_data = ["bash", "read", "platform_read"]
         OpenCodeFixtureHandler.mcp_status_data = {"platform": {"status": "connected"}}
         self.client = OpenCodeHTTPClient(self.port, self.password)
 
