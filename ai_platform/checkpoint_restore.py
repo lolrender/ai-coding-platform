@@ -1023,13 +1023,21 @@ class CheckpointRestoreService:
                     raise AppError(409, "restore_preview_corrupt", "The saved restore preview failed its integrity check.")
                 if approved != payload["overwrite_conflicts"]:
                     raise AppError(400, "restore_conflict_confirmation_mismatch", "The confirmed conflict paths do not match the preview.")
-                connection.execute(
-                    "UPDATE checkpoint_restore_previews SET state = 'executing' WHERE id = ? AND state = 'pending'",
-                    (row["id"],),
-                )
                 preview_id = row["id"]
+                initial_journal = {
+                    "status": "executing", "phase": "validating",
+                    "project_id": project_id, "checkpoint_id": checkpoint_id,
+                    "pre_restore_checkpoint_id": None, "paths": [],
+                    "files_may_have_changed": False,
+                }
+                connection.execute(
+                    "UPDATE checkpoint_restore_previews SET state = 'executing', result_json = ? WHERE id = ? AND state = 'pending'",
+                    (_json(initial_journal), preview_id),
+                )
 
             pre_restore_id: str | None = None
+            recovery_checkpoint_created = False
+            restore_phase = "validating"
             outcomes: list[dict[str, Any]] = []
             created_directories: dict[str, dict[str, int]] = {}
             root: Path | None = None
@@ -1064,6 +1072,10 @@ class CheckpointRestoreService:
                     raise AppError(409, "restore_preview_stale", "HEAD, branch, or Git index changed after preview; create a new preview.")
                 root_fd = self._open_root(root)
                 try:
+                    root_identity = payload.get("root_identity")
+                    if not isinstance(root_identity, dict):
+                        raise AppError(409, "restore_preview_corrupt", "The preview does not contain a valid project-root identity.")
+                    self._verify_root_identity(root, root_fd, root_identity)
                     for path, expected in payload["path_fingerprints"].items():
                         actual, _ = self._capture_path(root_fd, path, payload["object_format"])
                         if actual != expected:
@@ -1075,11 +1087,45 @@ class CheckpointRestoreService:
                     ]
                     # A fresh, complete recovery point is mandatory before the first project write.
                     if applicable:
-                        pre_restore = self.checkpoints.create(project_id)
-                        pre_restore_id = pre_restore["id"]
+                        pre_restore_id = secrets.token_hex(16)
+                        restore_phase = "creating_recovery_checkpoint"
+                        self._record_progress(preview_id, {
+                            "status": "executing", "phase": restore_phase,
+                            "project_id": project_id, "checkpoint_id": checkpoint_id,
+                            "pre_restore_checkpoint_id": pre_restore_id,
+                            "recovery_checkpoint_state": "creating",
+                            "paths": [], "next_path": None,
+                            "files_may_have_changed": False,
+                        })
+                        pre_restore = self.checkpoints.create(project_id, checkpoint_id=pre_restore_id)
+                        recovery_checkpoint_created = True
                         verified_recovery = self.checkpoints.get(project_id, pre_restore_id)
                         if verified_recovery["status"] != "complete":
                             raise AppError(409, "restore_recovery_checkpoint_incomplete", "The pre-restore recovery checkpoint is incomplete; no files were changed.", {"checkpoint_id": pre_restore_id})
+                        recovery_files = {
+                            entry.get("path") for entry in verified_recovery["manifest"].get("files", [])
+                            if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+                        }
+                        uncovered = sorted(
+                            path for path in (item["path"] for item in applicable)
+                            if payload["path_fingerprints"][path].get("kind") == "file"
+                            and path not in recovery_files
+                        )
+                        if uncovered:
+                            raise AppError(
+                                409, "restore_recovery_coverage_incomplete",
+                                "The pre-restore checkpoint did not capture every existing file that this restore would overwrite or delete. No project files were changed.",
+                                {"checkpoint_id": pre_restore_id, "paths": uncovered[:100]},
+                            )
+                        restore_phase = "recovery_checkpoint_ready"
+                        self._record_progress(preview_id, {
+                            "status": "executing", "phase": restore_phase,
+                            "project_id": project_id, "checkpoint_id": checkpoint_id,
+                            "pre_restore_checkpoint_id": pre_restore_id,
+                            "recovery_checkpoint_state": "available",
+                            "paths": [], "next_path": None,
+                            "files_may_have_changed": False,
+                        })
                     # Checkpoint creation must not have changed the repository or any selected path.
                     repo_after_checkpoint = self._repository_state(root, payload["object_format"])
                     if applicable and (
@@ -1089,6 +1135,7 @@ class CheckpointRestoreService:
                     ):
                         raise AppError(409, "restore_preview_stale", "Repository state changed while creating the recovery checkpoint; no files were changed.")
                     if applicable:
+                        self._verify_root_identity(root, root_fd, root_identity)
                         for path, expected in payload["path_fingerprints"].items():
                             actual, _ = self._capture_path(root_fd, path, payload["object_format"])
                             if actual != expected:
@@ -1111,17 +1158,50 @@ class CheckpointRestoreService:
                             continue
                         target_entry = item.get("target")
                         try:
+                            self._verify_root_identity(root, root_fd, root_identity)
+                            current_repo = self._repository_state(root, payload["object_format"])
+                            if (
+                                current_repo["head"] != payload["head"]
+                                or current_repo["branch"] != payload["branch"]
+                                or current_repo["index_sha256"] != payload["index_sha256"]
+                            ):
+                                raise AppError(409, "restore_repository_changed", "HEAD, branch, or Git index changed during restore; no further files will be modified.")
+                            restore_phase = "applying"
+                            self._record_progress(preview_id, {
+                                "status": "executing", "phase": restore_phase,
+                                "project_id": project_id, "checkpoint_id": checkpoint_id,
+                                "pre_restore_checkpoint_id": pre_restore_id,
+                                "recovery_checkpoint_state": "available" if recovery_checkpoint_created else "not_required",
+                                "paths": outcomes, "next_path": path,
+                                "files_may_have_changed": True,
+                            })
                             result = self._apply_one(
                                 root, root_fd, path, target_entry, expected,
                                 payload["object_format"], created_directories,
                             )
                             outcomes.append(result | {"index_effect": item.get("index_effect")})
+                            self._record_progress(preview_id, {
+                                "status": "executing", "phase": "applying",
+                                "project_id": project_id, "checkpoint_id": checkpoint_id,
+                                "pre_restore_checkpoint_id": pre_restore_id,
+                                "recovery_checkpoint_state": "available" if recovery_checkpoint_created else "not_required",
+                                "paths": outcomes, "next_path": None,
+                                "files_may_have_changed": any(row.get("status") == "applied" for row in outcomes),
+                            })
                         except Exception as exc:
                             outcomes.append({
                                 "path": path,
                                 "status": "failed",
                                 "reason": getattr(exc, "code", "restore_operation_failed"),
                                 "index_effect": item.get("index_effect"),
+                            })
+                            self._record_progress(preview_id, {
+                                "status": "executing", "phase": "applying",
+                                "project_id": project_id, "checkpoint_id": checkpoint_id,
+                                "pre_restore_checkpoint_id": pre_restore_id,
+                                "recovery_checkpoint_state": "available" if recovery_checkpoint_created else "not_required",
+                                "paths": outcomes, "next_path": path,
+                                "files_may_have_changed": True,
                             })
                             break
                     repository_after = self._repository_state(root, payload["object_format"])
