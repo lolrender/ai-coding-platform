@@ -225,89 +225,6 @@ class CheckpointRestoreService:
                 os.close(fd)
             raise
 
-    def _open_parent_for_write(
-        self,
-        root_fd: int,
-        parts: tuple[str, ...],
-        expected_parents: list[dict[str, int]],
-        created_directories: dict[str, dict[str, int]],
-    ) -> tuple[int, list[tuple[int, str, int, int, str]]]:
-        """Open a path's parent, creating only parents proven absent at preview time."""
-        fd = os.dup(root_fd)
-        created: list[tuple[int, str, int, int, str]] = []
-        try:
-            for index, part in enumerate(parts[:-1]):
-                try:
-                    info = os.stat(part, dir_fd=fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    if index < len(expected_parents):
-                        raise AppError(409, "restore_preview_stale", "A previously existing parent directory disappeared after preview.")
-                    parent_copy = os.dup(fd)
-                    try:
-                        os.mkdir(part, 0o700, dir_fd=fd)
-                        info = os.stat(part, dir_fd=fd, follow_symlinks=False)
-                        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-                            raise AppError(409, "restore_path_unsafe", "A newly created parent directory is not safe.")
-                        relative_directory = "/".join(parts[:index + 1])
-                        created.append((parent_copy, part, info.st_dev, info.st_ino, relative_directory))
-                        created_directories[relative_directory] = {
-                            "dev": info.st_dev, "ino": info.st_ino, "mode": info.st_mode,
-                        }
-                        os.fsync(fd)
-                    except BaseException:
-                        if not any(item[0] == parent_copy for item in created):
-                            os.close(parent_copy)
-                        raise
-                else:
-                    relative_directory = "/".join(parts[:index + 1])
-                    if index >= len(expected_parents):
-                        expected_created = created_directories.get(relative_directory)
-                        if (
-                            expected_created is None
-                            or info.st_dev != expected_created.get("dev")
-                            or info.st_ino != expected_created.get("ino")
-                            or info.st_mode != expected_created.get("mode")
-                        ):
-                            raise AppError(409, "restore_preview_stale", "A parent directory appeared after preview.")
-                    else:
-                        expected = expected_parents[index]
-                        if (
-                            not stat.S_ISDIR(info.st_mode)
-                            or info.st_uid != os.geteuid()
-                            or info.st_mode & (0o022 | stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
-                            or info.st_dev != expected.get("dev")
-                            or info.st_ino != expected.get("ino")
-                            or info.st_mode != expected.get("mode")
-                        ):
-                            raise AppError(409, "restore_preview_stale", "A parent directory changed after preview.")
-                next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
-                opened = os.fstat(next_fd)
-                if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
-                    os.close(next_fd)
-                    raise AppError(409, "restore_path_unsafe", "A parent directory changed during restore.")
-                os.close(fd)
-                fd = next_fd
-            return fd, created
-        except BaseException:
-            os.close(fd)
-            self._cleanup_created_parents(created)
-            for _fd, _name, _device, _inode, relative_directory in created:
-                created_directories.pop(relative_directory, None)
-            raise
-
-    @staticmethod
-    def _cleanup_created_parents(created: list[tuple[int, str, int, int, str]]) -> None:
-        for parent_fd, name, device, inode, _relative_directory in reversed(created):
-            try:
-                info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-                if stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) == (device, inode):
-                    os.rmdir(name, dir_fd=parent_fd)
-                    os.fsync(parent_fd)
-            except OSError:
-                pass
-            finally:
-                os.close(parent_fd)
-
     def _capture_path(
         self,
         root_fd: int,
@@ -702,8 +619,8 @@ class CheckpointRestoreService:
         path: str,
         created_directories: dict[str, dict[str, int]],
     ) -> bool:
-        current_core = {key: value for key, value in current.items() if key != "parents"}
-        expected_core = {key: value for key, value in expected.items() if key != "parents"}
+        current_core = {key: value for key, value in current.items() if key not in {"parents", "missing_parents"}}
+        expected_core = {key: value for key, value in expected.items() if key not in {"parents", "missing_parents"}}
         if current_core != expected_core:
             return False
         expected_parents = expected.get("parents", [])
@@ -711,6 +628,11 @@ class CheckpointRestoreService:
         if len(current_parents) < len(expected_parents) or current_parents[:len(expected_parents)] != expected_parents:
             return False
         parts = path.split("/")
+        expected_missing = expected.get("missing_parents", [])
+        if expected_missing != list(parts[len(expected_parents):-1]):
+            return False
+        if current.get("missing_parents", []) != list(parts[len(current_parents):-1]):
+            return False
         for index in range(len(expected_parents), len(current_parents)):
             relative_directory = "/".join(parts[:index + 1])
             known = created_directories.get(relative_directory)
@@ -721,11 +643,11 @@ class CheckpointRestoreService:
 
     def _cleanup_created_directories(
         self,
-        created: list[tuple[int, str]],
+        created: list[tuple[int, str, str]],
         *,
         remove: bool,
     ) -> None:
-        for parent_fd, name in reversed(created):
+        for parent_fd, name, _relative_directory in reversed(created):
             if remove:
                 try:
                     os.rmdir(name, dir_fd=parent_fd)
@@ -743,14 +665,15 @@ class CheckpointRestoreService:
         root_fd: int,
         parts: tuple[str, ...],
         expected: dict[str, Any],
-    ) -> tuple[int, list[dict[str, int]], list[tuple[int, str]]]:
+        created_directories: dict[str, dict[str, int]],
+    ) -> tuple[int, list[dict[str, int]], list[tuple[int, str, str]]]:
         expected_existing = expected.get("parents", [])
         expected_missing = expected.get("missing_parents", [])
         if expected_missing != list(parts[len(expected_existing):-1]):
             raise AppError(409, "restore_preview_corrupt", "The missing parent directory plan is invalid.")
         fd = os.dup(root_fd)
         chain: list[dict[str, int]] = []
-        created: list[tuple[int, str]] = []
+        created: list[tuple[int, str, str]] = []
         try:
             for index, part in enumerate(parts[:-1]):
                 try:
@@ -769,15 +692,26 @@ class CheckpointRestoreService:
                     ):
                         raise AppError(409, "restore_preview_stale", "A parent directory changed after preview.")
                 else:
+                    relative_directory = "/".join(parts[:index + 1])
                     if exists:
-                        raise AppError(409, "restore_preview_stale", "A previously missing parent directory appeared after preview.")
-                    try:
-                        os.mkdir(part, 0o700, dir_fd=fd)
-                    except FileExistsError as exc:
-                        raise AppError(409, "restore_preview_stale", "A parent directory appeared during restore.") from exc
-                    created.append((os.dup(fd), part))
-                    os.fsync(fd)
-                    info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                        known = created_directories.get(relative_directory)
+                        if (
+                            known is None
+                            or (info.st_dev, info.st_ino, info.st_mode)
+                            != (known.get("dev"), known.get("ino"), known.get("mode"))
+                        ):
+                            raise AppError(409, "restore_preview_stale", "A previously missing parent directory appeared after preview.")
+                    else:
+                        try:
+                            os.mkdir(part, 0o700, dir_fd=fd)
+                        except FileExistsError as exc:
+                            raise AppError(409, "restore_preview_stale", "A parent directory appeared during restore.") from exc
+                        info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                        created.append((os.dup(fd), part, relative_directory))
+                        created_directories[relative_directory] = {
+                            "dev": info.st_dev, "ino": info.st_ino, "mode": info.st_mode,
+                        }
+                        os.fsync(fd)
                 if (
                     not stat.S_ISDIR(info.st_mode)
                     or info.st_uid != os.geteuid()
@@ -797,6 +731,8 @@ class CheckpointRestoreService:
             if fd >= 0:
                 os.close(fd)
             self._cleanup_created_directories(created, remove=True)
+            for _fd, _name, relative_directory in created:
+                created_directories.pop(relative_directory, None)
             raise
 
     def _apply_one(
@@ -807,17 +743,19 @@ class CheckpointRestoreService:
         target: dict[str, str] | None,
         expected: dict[str, Any],
         object_format: str,
+        created_directories: dict[str, dict[str, int]],
     ) -> dict[str, Any]:
         current, _ = self._capture_path(root_fd, path, object_format, include_data=False)
-        if current != expected:
+        if not self._state_matches_expected(current, expected, path, created_directories):
             raise AppError(409, "restore_path_stale", "An affected path changed immediately before restore.", {"path": path})
+        expected = current
         if target is None and current.get("kind") == "absent":
             return {"path": path, "status": "already_target", "action": "delete"}
         parts = relative_parts(path, self.config.max_path_length)
-        created_directories: list[tuple[int, str]] = []
+        created_parent_fds: list[tuple[int, str, str]] = []
         if target is not None and current.get("kind") == "absent" and current.get("missing_parents"):
-            parent_fd, parent_chain, created_directories = self._create_missing_parent_directories(
-                root_fd, parts, expected
+            parent_fd, parent_chain, created_parent_fds = self._create_missing_parent_directories(
+                root_fd, parts, expected, created_directories
             )
             current_after_directories, _ = self._capture_path(root_fd, path, object_format, include_data=False)
             if (
@@ -826,7 +764,9 @@ class CheckpointRestoreService:
                 or current_after_directories.get("missing_parents")
             ):
                 os.close(parent_fd)
-                self._cleanup_created_directories(created_directories, remove=True)
+                self._cleanup_created_directories(created_parent_fds, remove=True)
+                for _fd, _name, relative_directory in created_parent_fds:
+                    created_directories.pop(relative_directory, None)
                 raise AppError(409, "restore_path_stale", "A restore path changed while its parent directories were created.", {"path": path})
             expected_after_directories = {"kind": "absent", "parents": parent_chain}
         else:
@@ -899,7 +839,10 @@ class CheckpointRestoreService:
                 except OSError:
                     pass
             os.close(parent_fd)
-            self._cleanup_created_directories(created_directories, remove=not installed)
+            self._cleanup_created_directories(created_parent_fds, remove=not installed)
+            if not installed:
+                for _fd, _name, relative_directory in created_parent_fds:
+                    created_directories.pop(relative_directory, None)
 
     def execute(
         self,
