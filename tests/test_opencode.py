@@ -19,7 +19,8 @@ class OpenCodeFixtureHandler(BaseHTTPRequestHandler):
     expected_authorization = ""
     reject_auth = False
     health_version = "1.19.4"
-    agent_tools_data = {"bash": False, "read": False, "platform_read": True}
+    agent_permission_data = [{"permission": "*", "pattern": "*", "action": "deny"}]
+    tool_ids_data = ["bash", "read", "platform_read"]
     mcp_status_data = {"platform": {"status": "connected"}}
     requests: list[tuple[str, str, dict[str, object] | None]] = []
 
@@ -57,7 +58,9 @@ class OpenCodeFixtureHandler(BaseHTTPRequestHandler):
         if self.path == "/global/health":
             self._json(200, {"healthy": True, "version": self.health_version})
         elif self.path == "/agent":
-            self._json(200, [{"name": "platform", "mode": "primary", "tools": self.agent_tools_data}])
+            self._json(200, [{"name": "platform", "mode": "primary", "permission": self.agent_permission_data}])
+        elif self.path == "/experimental/tool/ids":
+            self._json(200, self.tool_ids_data)
         elif self.path == "/mcp":
             self._json(200, self.mcp_status_data)
         elif self.path == "/session/status":
@@ -131,7 +134,8 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
         ).decode()
         OpenCodeFixtureHandler.reject_auth = False
         OpenCodeFixtureHandler.health_version = "1.19.4"
-        OpenCodeFixtureHandler.agent_tools_data = {"bash": False, "read": False, "platform_read": True}
+        OpenCodeFixtureHandler.agent_permission_data = [{"permission": "*", "pattern": "*", "action": "deny"}]
+        OpenCodeFixtureHandler.tool_ids_data = ["bash", "read", "platform_read"]
         OpenCodeFixtureHandler.mcp_status_data = {"platform": {"status": "connected"}}
         OpenCodeFixtureHandler.requests = []
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), OpenCodeFixtureHandler)
@@ -180,7 +184,13 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
     def test_session_creation_and_async_prompt(self) -> None:
         session = self.client.create_session("Fixture session")
         self.assertEqual(session["id"], "ses_fixture")
-        self.client.submit_prompt("ses_fixture", "Inspect this fixture only.")
+        tool_filter = self.client.tool_filter({"platform_read"})
+        self.client.submit_prompt(
+            "ses_fixture",
+            "Inspect this fixture only.",
+            agent="platform",
+            tools=tool_filter,
+        )
         requests = OpenCodeFixtureHandler.requests
         self.assertEqual(requests[0], ("POST", "/session", {"title": "Fixture session"}))
         self.assertEqual(
@@ -188,20 +198,36 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
             (
                 "POST",
                 "/session/ses_fixture/prompt_async",
-                {"parts": [{"type": "text", "text": "Inspect this fixture only."}]},
+                {
+                    "parts": [{"type": "text", "text": "Inspect this fixture only."}],
+                    "agent": "platform",
+                    "tools": {"bash": False, "platform_read": True, "read": False},
+                },
             ),
         )
 
-    def test_agent_tool_inventory_must_match_exact_allowlist(self) -> None:
-        self.assertEqual(self.client.agent_tools("platform"), {
-            "bash": False,
-            "read": False,
-            "platform_read": True,
-        })
-        self.client.verify_agent_tools("platform", {"platform_read"})
-        OpenCodeFixtureHandler.agent_tools_data["bash"] = True
+    def test_agent_must_have_a_final_default_deny_rule(self) -> None:
+        self.assertEqual(self.client.agent_permissions("platform"), [
+            {"permission": "*", "pattern": "*", "action": "deny"}
+        ])
+        self.client.verify_agent_default_deny("platform")
+        OpenCodeFixtureHandler.agent_permission_data = [
+            {"permission": "*", "pattern": "*", "action": "allow"}
+        ]
         with self.assertRaises(OpenCodeProtocolError):
-            self.client.verify_agent_tools("platform", {"platform_read"})
+            self.client.verify_agent_default_deny("platform")
+
+    def test_tool_filter_disables_every_unapproved_tool(self) -> None:
+        self.assertEqual(
+            self.client.tool_ids(),
+            frozenset({"bash", "read", "platform_read"}),
+        )
+        self.assertEqual(
+            self.client.tool_filter({"platform_read"}),
+            {"bash": False, "platform_read": True, "read": False},
+        )
+        with self.assertRaises(OpenCodeProtocolError):
+            self.client.tool_filter({"not-registered"})
 
     def test_platform_mcp_must_be_connected(self) -> None:
         self.client.verify_mcp_connected("platform")
@@ -222,7 +248,7 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
             (
                 "POST",
                 "/session/ses_fixture/permissions/perm_fixture",
-                {"reply": "once"},
+                {"response": "once"},
             ),
         )
 
