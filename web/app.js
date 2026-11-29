@@ -880,9 +880,19 @@ function renderRestoreOperations() {
     const item = document.createElement("li");
     const detail = document.createElement("p");
     detail.className = "checkpoint-meta";
-    const stateLabel = result.status === "interrupted" ? "Interrupted restore" : "Restore needs attention";
+    const stateLabel = result.status === "interrupted"
+      ? "Interrupted restore"
+      : result.status === "executing"
+        ? "Restore in progress"
+        : "Restore needs attention";
     detail.textContent = `${stateLabel} · ${result.phase || operation.state}`;
     item.append(detail);
+    for (const pathResult of (result.paths || []).slice(-8)) {
+      const pathNote = document.createElement("p");
+      pathNote.className = "restore-path-meta";
+      pathNote.textContent = `${pathResult.path || "Repository"} · ${pathResult.status}${pathResult.reason ? ` · ${Array.isArray(pathResult.reason) ? pathResult.reason.join(", ") : pathResult.reason}` : ""}`;
+      item.append(pathNote);
+    }
     if (result.next_path) {
       const uncertain = document.createElement("p");
       uncertain.className = "restore-path-meta";
