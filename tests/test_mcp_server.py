@@ -191,6 +191,13 @@ class MCPHTTPServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(response["error"]["code"], -32602)
 
+    def test_post_requires_json_and_event_stream_accept_types(self) -> None:
+        status, _response, _headers = self._request(
+            {"jsonrpc": "2.0", "id": 12, "method": "ping", "params": {}},
+            headers={**self._session_headers(), "Accept": "application/json"},
+        )
+        self.assertEqual(status, 406)
+
     def test_get_stream_is_not_exposed(self) -> None:
         status, _response, _headers = self._request(
             None, method="GET", headers=self._session_headers(),

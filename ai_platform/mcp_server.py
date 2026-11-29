@@ -76,6 +76,13 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
         expected = "Bearer " + self.server.token
         return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
+    def _accepts(self, *media_types: str) -> bool:
+        accepted = {
+            item.split(";", 1)[0].strip().lower()
+            for item in self.headers.get("Accept", "").split(",")
+        }
+        return all(media_type in accepted for media_type in media_types)
+
     def _valid_origin(self) -> bool:
         origin = self.headers.get("Origin")
         if origin is None:
@@ -302,6 +309,9 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._send_error(401, -32004, "MCP authentication is required.")
             return
+        if not self._accepts("application/json", "text/event-stream"):
+            self._send_error(406, -32600, "MCP clients must accept JSON and event-stream responses.")
+            return
         body = self._request_body()
         if body is None:
             return
@@ -323,6 +333,9 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
             return
         if not self._authorized():
             self._send_error(401, -32004, "MCP authentication is required.")
+            return
+        if not self._accepts("text/event-stream"):
+            self._send_error(406, -32600, "MCP clients must accept event-stream responses.")
             return
         self.send_response(405)
         self.send_header("Allow", "POST, DELETE")
