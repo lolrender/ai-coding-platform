@@ -93,11 +93,11 @@ class CheckpointRestoreService:
             max_bytes=self.config.max_git_output_bytes,
         )
         entries: dict[str, dict[str, str]] = {}
-        for record in output.split(b"\\0"):
+        for record in output.split(b"\0"):
             if not record:
                 continue
             try:
-                metadata, raw_path = record.split(b"\\t", 1)
+                metadata, raw_path = record.split(b"\t", 1)
                 raw_mode, raw_type, raw_oid = metadata.split(b" ", 2)
                 path = raw_path.decode("utf-8", "strict")
             except (ValueError, UnicodeDecodeError) as exc:
@@ -136,11 +136,11 @@ class CheckpointRestoreService:
         index_bytes = self._git(root, ["ls-files", "--stage", "-z"])
         index: dict[str, dict[str, str]] = {}
         unmerged: list[str] = []
-        for record in index_bytes.split(b"\\0"):
+        for record in index_bytes.split(b"\0"):
             if not record:
                 continue
             try:
-                metadata, raw_path = record.split(b"\\t", 1)
+                metadata, raw_path = record.split(b"\t", 1)
                 raw_mode, raw_oid, raw_stage = metadata.split(b" ", 2)
                 path = raw_path.decode("utf-8", "strict")
                 mode = raw_mode.decode("ascii", "strict")
@@ -275,7 +275,7 @@ class CheckpointRestoreService:
                         raise AppError(409, "restore_path_unsafe", "File metadata could not be inspected safely.", {"path": path}) from exc
                 digest = hashlib.sha256()
                 git_digest = hashlib.new(object_format)
-                git_digest.update(b"blob " + str(before_fd.st_size).encode("ascii") + b"\\0")
+                git_digest.update(b"blob " + str(before_fd.st_size).encode("ascii") + b"\0")
                 chunks: list[bytes] | None = [] if include_data and before_fd.st_size <= self.config.restore_max_file_bytes else None
                 total = 0
                 while True:
@@ -345,14 +345,14 @@ class CheckpointRestoreService:
     def _diff(self, path: str, before: bytes | None, after: bytes | None) -> tuple[str | None, bool]:
         old = before or b""
         new = after or b""
-        if b"\\0" in old or b"\\0" in new:
+        if b"\0" in old or b"\0" in new:
             return None, True
         try:
             old_text = old.decode("utf-8", "strict")
             new_text = new.decode("utf-8", "strict")
         except UnicodeDecodeError:
             return None, True
-        if old.count(b"\\n") + new.count(b"\\n") > 20_000:
+        if old.count(b"\n") + new.count(b"\n") > 20_000:
             raise AppError(413, "restore_diff_too_complex", "The selected file has too many lines for a bounded review preview.")
         lines = difflib.unified_diff(
             old_text.splitlines(keepends=True),
