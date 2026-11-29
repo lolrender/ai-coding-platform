@@ -282,6 +282,25 @@ class CheckpointApiTests(unittest.TestCase):
         refs = self.git("for-each-ref", "--format=%(refname)", "refs/ai-platform/checkpoints/")
         self.assertEqual(len(refs.splitlines()), 1)
 
+    def test_checkpoint_byte_quota_rejects_before_writing_git_objects(self) -> None:
+        service = self.harness.server.checkpoints
+        service.config = replace(service.config, checkpoint_max_project_bytes=1)
+        real_run = service.runner.run
+        object_writes: list[list[str]] = []
+
+        def record_object_writes(cwd, args, **kwargs):
+            if args and args[0] in ("hash-object", "mktree", "commit-tree"):
+                object_writes.append(list(args))
+            return real_run(cwd, args, **kwargs)
+
+        with patch.object(service.runner, "run", side_effect=record_object_writes):
+            response = self.harness.request("POST", self.collection_url, body={})
+
+        self.assertEqual(response.status, 429, response.text)
+        self.assertEqual(response.json()["error"]["code"], "checkpoint_project_storage_limit")
+        self.assertEqual(object_writes, [])
+        self.assertEqual(self.git("for-each-ref", "--format=%(refname)", "refs/ai-platform/checkpoints/"), b"")
+
     def test_unsupported_symlink_creates_inspection_only_checkpoint(self) -> None:
         (self.root / "outside-link").symlink_to(self.root / "tracked.txt")
         response = self.harness.request("POST", self.collection_url, body={})
