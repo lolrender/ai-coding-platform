@@ -46,6 +46,18 @@ This is a hard M3 gate:
 - If the isolation primitives are unavailable or fail their startup probe, live execution remains disabled.
 - A local loopback bind and HTTP password protect the server API; they do not sandbox the agent or restrict what its tools can access.
 
+### Candidate constrained-tool architecture (not yet verified)
+
+A safer M3 design may keep the OpenCode server away from the project tree and expose only a remote HTTP MCP server owned by the platform:
+
+- Run OpenCode in a bubblewrap/Landlock environment with a private working directory and only its required runtime/configuration mounted.
+- Disable built-in shell, file, web, LSP, plugin, and local-MCP capabilities. At startup, query the server's agent/tool catalog and refuse to submit prompts if any unapproved built-in tool remains.
+- Expose only a remote HTTP MCP endpoint from the platform, authenticated with a per-run random token. The platform MCP server must enforce project/workspace boundaries, default-deny approvals, and bounded request/response sizes.
+- Do not launch a local stdio MCP command from OpenCode, because that would create another child process in the provider process's security context.
+- Treat the MCP server as an application capability boundary, not a replacement for OS isolation. Verify the exact v1.19.4 configuration behavior and tool catalog with fixtures and a local smoke test before relying on it.
+
+This architecture is a design candidate, not a completed security control. Network/listener containment and process cleanup still need independent tests.
+
 ## Terms and data handling
 
 OpenCode's Terms of Use (effective 2026-11-25) cover its website, inference product, and hosted software; the terms state that open-source software users run themselves is governed by its own license. The terms also state that third-party model providers' retention policies apply to content sent to those models. For this local-server integration, do not assume OpenCode hosted-service terms grant rights to use any separate model provider. This repository does not claim that a provider account, subscription, or OAuth flow is approved for automated use. Before a live smoke test, record the selected provider, authentication mode, applicable provider terms, eligibility requirements, and data-handling constraints. If a provider requires a minimum age or guardian consent, those requirements must be met; do not bypass them. Do not copy credentials into the platform database or task/event logs.
