@@ -271,6 +271,20 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\n")
         self.assertTrue((self.root / "new-unsupported-link").is_symlink())
 
+    def test_checkpoint_ref_change_invalidates_preview(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        checkpoint = self.harness.server.checkpoints.get(self.project["id"], self.checkpoint["id"])
+        self.git("update-ref", "-d", checkpoint["ref_name"])
+
+        stale = self.execute(preview.json())
+
+        self.assertEqual(stale.status, 409)
+        self.assertEqual(stale.json()["error"]["code"], "checkpoint_ref_mismatch")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
+        self.assertEqual(len(self.harness.request("GET", self.collection_url).json()["checkpoints"]), 1)
+
     def test_preview_payload_is_bound_to_one_time_token(self) -> None:
         self.reset_worktree_to_base()
         preview = self.preview(["tracked.txt"])
