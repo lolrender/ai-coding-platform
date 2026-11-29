@@ -303,7 +303,7 @@ class OpenCodeHTTPClient:
         result = self._json(
             "POST",
             path,
-            body={"response": response, "remember": False},
+            body={"reply": response},
             allow_empty=True,
         )
         if result is None:
