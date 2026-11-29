@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import select
 import signal
 import subprocess
@@ -67,9 +68,40 @@ def _terminate_group(child: subprocess.Popen[bytes], grace: float) -> None:
         child.wait(timeout=grace + 1.0)
 
 
-def main() -> int:
+def _apply_process_limits() -> None:
+    """Apply inherited per-process limits in addition to the cgroup scope."""
+    for limit, requested in (
+        (resource.RLIMIT_CORE, 0),
+        (resource.RLIMIT_NOFILE, 256),
+        (resource.RLIMIT_FSIZE, 256 * 1024 * 1024),
+    ):
+        _soft, hard = resource.getrlimit(limit)
+        value = requested if hard == resource.RLIM_INFINITY else min(requested, hard)
+        resource.setrlimit(limit, (value, value))
+
+
+def _write_status(path: str, payload: dict[str, object]) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(path, flags, 0o600)
     try:
-        status_fd = int(sys.argv[1])
+        data = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        if os.write(descriptor, data) != len(data):
+            raise OSError("short write while publishing guardian status")
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def main() -> int:
+    status_path = ""
+    try:
+        if len(sys.argv) != 2:
+            raise ValueError("invalid guardian status path")
+        status_path = sys.argv[1]
+        if not os.path.isabs(status_path):
+            raise ValueError("guardian status path must be absolute")
         config_line = sys.stdin.readline(65537)
         if not config_line or len(config_line) > 65536:
             raise ValueError("missing or oversized guardian configuration")
@@ -78,6 +110,7 @@ def main() -> int:
         cwd = config["cwd"]
         environment = config["environment"]
         grace = float(config["termination_grace_seconds"])
+        max_runtime = float(config["max_runtime_seconds"])
         if (
             not isinstance(command, list)
             or not command
@@ -86,8 +119,10 @@ def main() -> int:
             or not isinstance(environment, dict)
             or not all(isinstance(k, str) and isinstance(v, str) for k, v in environment.items())
             or not 0.05 <= grace <= 30
+            or not 0.1 <= max_runtime <= 86400
         ):
             raise ValueError("invalid guardian configuration")
+        _apply_process_limits()
         child = subprocess.Popen(
             command,
             cwd=cwd,
@@ -100,11 +135,11 @@ def main() -> int:
             bufsize=0,
         )
     except Exception:
-        try:
-            os.write(status_fd, b'{"error":"startup_failed"}\n')
-            os.close(status_fd)
-        except OSError:
-            pass
+        if status_path:
+            try:
+                _write_status(status_path, {"error": "startup_failed"})
+            except OSError:
+                pass
         return 1
 
     assert child.stdout is not None
@@ -117,30 +152,27 @@ def main() -> int:
         thread.start()
 
     try:
-        os.write(status_fd, (json.dumps({"pid": child.pid}) + "\n").encode("utf-8"))
-    finally:
-        os.close(status_fd)
+        _write_status(status_path, {"pid": child.pid})
+    except OSError:
+        _terminate_group(child, grace)
+        return 1
 
     signal.signal(signal.SIGTERM, _request_shutdown)
     signal.signal(signal.SIGINT, _request_shutdown)
-    disconnected = False
-    while child.poll() is None and not _shutdown_requested:
+    deadline = time.monotonic() + max_runtime
+    while child.poll() is None and not _shutdown_requested and time.monotonic() < deadline:
         ready, _, _ = select.select([sys.stdin], [], [], 0.1)
         if ready:
             command_line = sys.stdin.readline(4097)
             if not command_line:
-                disconnected = True
                 break
             try:
                 request = json.loads(command_line)
             except json.JSONDecodeError:
-                disconnected = True
                 break
-            if request.get("command") == "stop":
-                disconnected = True
+            if not isinstance(request, dict) or request.get("command") == "stop":
                 break
 
-    # Also reap descendants if the session leader exits on its own.
     _terminate_group(child, grace)
     returncode = child.wait()
     for thread in forwarders:
