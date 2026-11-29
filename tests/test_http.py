@@ -45,7 +45,7 @@ class StaticAndHealthTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertIn(content_type, response.headers["content-type"])
                 self.assertIn("content-security-policy", response.headers)
-            self.assertIn("task-panel.js", harness.request("GET", "/task-panel.js").text)
+            self.assertIn("function createIdempotencyKey()", harness.request("GET", "/task-panel.js").text)
             self.assertIn("task-panel", harness.request("GET", "/styles/task-panel.css").text)
             self.assertEqual(harness.request("GET", "/missing.txt").status, 404)
             self.assertEqual(harness.request("GET", "/%2e%2e/PLAN.md").status, 404)

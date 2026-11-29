@@ -306,6 +306,7 @@ export function initTaskPanel(config) {
       listVersion += 1;
       detailVersion += 1;
       el.panel.hidden = true;
+      el.createForm.reset();
       el.noteForm.reset();
       renderList();
       if (project) await refresh();
