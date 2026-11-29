@@ -19,6 +19,8 @@ class OpenCodeFixtureHandler(BaseHTTPRequestHandler):
     expected_authorization = ""
     reject_auth = False
     health_version = "1.19.4"
+    agent_tools_data = {"bash": False, "read": False, "platform_read": True}
+    mcp_status_data = {"platform": {"status": "connected"}}
     requests: list[tuple[str, str, dict[str, object] | None]] = []
 
     def log_message(self, _format: str, *_args: object) -> None:
@@ -54,6 +56,10 @@ class OpenCodeFixtureHandler(BaseHTTPRequestHandler):
         self.requests.append(("GET", self.path, None))
         if self.path == "/global/health":
             self._json(200, {"healthy": True, "version": self.health_version})
+        elif self.path == "/agent":
+            self._json(200, [{"name": "platform", "mode": "primary", "tools": self.agent_tools_data}])
+        elif self.path == "/mcp":
+            self._json(200, self.mcp_status_data)
         elif self.path == "/session/status":
             self._json(200, {"ses_fixture": {"type": "idle"}})
         elif self.path == "/session/ses_fixture/message?limit=2":
@@ -125,6 +131,8 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
         ).decode()
         OpenCodeFixtureHandler.reject_auth = False
         OpenCodeFixtureHandler.health_version = "1.19.4"
+        OpenCodeFixtureHandler.agent_tools_data = {"bash": False, "read": False, "platform_read": True}
+        OpenCodeFixtureHandler.mcp_status_data = {"platform": {"status": "connected"}}
         OpenCodeFixtureHandler.requests = []
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), OpenCodeFixtureHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -141,6 +149,8 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
         OpenCodeFixtureHandler.requests = []
         OpenCodeFixtureHandler.reject_auth = False
         OpenCodeFixtureHandler.health_version = "1.19.4"
+        OpenCodeFixtureHandler.agent_tools_data = {"bash": False, "read": False, "platform_read": True}
+        OpenCodeFixtureHandler.mcp_status_data = {"platform": {"status": "connected"}}
         self.client = OpenCodeHTTPClient(self.port, self.password)
 
     def test_client_requires_literal_loopback_and_valid_limits(self) -> None:
@@ -181,6 +191,23 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
                 {"parts": [{"type": "text", "text": "Inspect this fixture only."}]},
             ),
         )
+
+    def test_agent_tool_inventory_must_match_exact_allowlist(self) -> None:
+        self.assertEqual(self.client.agent_tools("platform"), {
+            "bash": False,
+            "read": False,
+            "platform_read": True,
+        })
+        self.client.verify_agent_tools("platform", {"platform_read"})
+        OpenCodeFixtureHandler.agent_tools_data["bash"] = True
+        with self.assertRaises(OpenCodeProtocolError):
+            self.client.verify_agent_tools("platform", {"platform_read"})
+
+    def test_platform_mcp_must_be_connected(self) -> None:
+        self.client.verify_mcp_connected("platform")
+        OpenCodeFixtureHandler.mcp_status_data = {"platform": {"status": "failed", "error": "fixture"}}
+        with self.assertRaises(OpenCodeProtocolError):
+            self.client.verify_mcp_connected("platform")
 
     def test_status_messages_diff_abort_and_one_time_permission(self) -> None:
         self.assertIn("ses_fixture", self.client.session_status())
