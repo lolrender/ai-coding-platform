@@ -233,9 +233,15 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             runtime.start(self.executable, self.workspace)
             import time
             deadline = time.monotonic() + 5
-            while not child_pid_file.exists() and time.monotonic() < deadline:
+            while (
+                (not child_pid_file.exists() or child_pid_file.stat().st_size == 0)
+                and time.monotonic() < deadline
+            ):
                 time.sleep(0.01)
-            self.assertTrue(child_pid_file.exists(), "child process did not start")
+            self.assertTrue(
+                child_pid_file.exists() and child_pid_file.stat().st_size > 0,
+                "child process did not publish its PID",
+            )
             child_pid = int(child_pid_file.read_text(encoding="utf-8"))
             stopped = runtime.stop()
             self.assertFalse(stopped.running)
