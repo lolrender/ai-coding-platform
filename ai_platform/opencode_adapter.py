@@ -3,10 +3,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Mapping
 
 from .agents import (
-    AgentAdapter,
     AgentCapabilities,
     AgentEvent,
     AgentEventKind,
@@ -109,7 +107,7 @@ class OpenCodeAgentAdapter:
             raise UnsupportedCapability(self._disabled_reason)
         try:
             health = self.client.health()
-            if health.version_tuple != SUPPORTED_VERSION:
+            if health.version_tuple != SUPPORTED_VERSION or health.version.removeprefix('v') != '1.19.4':
                 self._disabled_reason = (
                     f"OpenCode {health.version} is unsupported; this adapter requires v1.19.4."
                 )

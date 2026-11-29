@@ -15,8 +15,14 @@ from ai_platform.opencode_adapter import OpenCodeAgentAdapter
 
 
 class FakeOpenCodeClient:
-    def __init__(self, *, version: tuple[int, int, int] = (1, 19, 4)) -> None:
+    def __init__(
+        self,
+        *,
+        version: tuple[int, int, int] = (1, 19, 4),
+        version_label: str | None = None,
+    ) -> None:
         self.version = version
+        self.version_label = version_label
         self.calls: list[tuple[object, ...]] = []
         self.available_sessions = {"ses_existing": {"type": "idle"}}
         self.stream: list[OpenCodeEvent] = [
@@ -37,7 +43,7 @@ class FakeOpenCodeClient:
 
     def health(self):
         self.calls.append(("health",))
-        version = ".".join(str(value) for value in self.version)
+        version = self.version_label or ".".join(str(value) for value in self.version)
         return type("Health", (), {"healthy": True, "version": version, "version_tuple": self.version})()
 
     def verify_agent_default_deny(self, name: str) -> None:
@@ -71,8 +77,8 @@ class FakeOpenCodeClient:
 
 
 class OpenCodeAgentAdapterTests(unittest.TestCase):
-    def make_adapter(self, *, gate=None, version=(1, 19, 4)):
-        client = FakeOpenCodeClient(version=version)
+    def make_adapter(self, *, gate=None, version=(1, 19, 4), version_label=None):
+        client = FakeOpenCodeClient(version=version, version_label=version_label)
         adapter = OpenCodeAgentAdapter(
             client, allowed_tools=frozenset({"platform_read"}), prompt_gate=gate
         )
@@ -93,6 +99,12 @@ class OpenCodeAgentAdapterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedCapability):
             adapter.create_session()
         self.assertEqual([call[0] for call in client.calls].count("health"), 1)
+
+    def test_prerelease_with_matching_numeric_version_is_rejected(self) -> None:
+        adapter, _ = self.make_adapter(version_label="1.19.4-beta.1")
+        status = adapter.status()
+        self.assertFalse(status.available)
+        self.assertIn("requires v1.19.4", status.reason)
 
     def test_create_session_verifies_permissions_mcp_and_tool_map(self) -> None:
         adapter, client = self.make_adapter()
