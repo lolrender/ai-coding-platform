@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import replace
 from dataclasses import replace
@@ -269,6 +270,28 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual(refused.json()["error"]["code"], "restore_recovery_checkpoint_incomplete")
         self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\n")
         self.assertTrue((self.root / "new-unsupported-link").is_symlink())
+
+    def test_preview_payload_is_bound_to_one_time_token(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        with self.harness.server.database.connect() as connection:
+            row = connection.execute(
+                "SELECT id, payload_json FROM checkpoint_restore_previews WHERE id = ?",
+                (preview.json()["preview_id"],),
+            ).fetchone()
+            payload = json.loads(row["payload_json"])
+            payload["selected_paths"] = ["new.txt"]
+            connection.execute(
+                "UPDATE checkpoint_restore_previews SET payload_json = ? WHERE id = ?",
+                (json.dumps(payload), row["id"]),
+            )
+
+        rejected = self.execute(preview.json())
+        self.assertEqual(rejected.status, 409)
+        self.assertEqual(rejected.json()["error"]["code"], "restore_preview_corrupt")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
+        self.assertEqual(len(self.harness.request("GET", self.collection_url).json()["checkpoints"]), 1)
 
     def test_preview_token_is_one_time(self) -> None:
         self.reset_worktree_to_base()
