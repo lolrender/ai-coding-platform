@@ -4,7 +4,7 @@
 **Repository:** `lolrender/ai-coding-platform` (private GitHub repository)  
 **Target:** Local-first, lightweight, dark-themed web platform for AI-assisted coding  
 **Primary hardware:** Arch Linux XFCE Chromebook, Intel Celeron N4020, approximately 4 GB RAM  
-**Latest merged application-code commit:** `5a5cbd8f7941a132c813a75f7c625782fec7833c`
+**Latest merged application-code commit:** `5d91bbba0141b1d7cee347b70806e9af1aa9e365`
 
 ### Current delivery snapshot (2026-11-29)
 
@@ -14,7 +14,7 @@
 - **M2.5 — Task planning/history UI:** implemented. The UI can create task records, append context/progress notes, and inspect activity, run records, and approval history. The UI does not create run records or launch provider processes.
 - **M2.6A/B and M2.7 — Git checkpoints and guarded restore:** implementation is merged. Checkpoint creation, immutable storage, preview-bound delta restore, explicit per-path conflict approval, mandatory verified recovery checkpoints, and interrupted-restore reporting are available. The final Python 3.14 CI run passed all 423 tests. Manual acceptance on the target Chromebook remains to be performed.
 - **M3 — OpenCode protocol foundation:** M3.1–M3.3 are implemented and merged. The repository has a loopback-only HTTP/SSE client, health/version checks, session operations, agent permission inspection, registered tool-ID discovery, explicit per-prompt tool maps, MCP connection checks, and bounded event normalization with fixture coverage. This remains protocol groundwork; it does not launch OpenCode or submit live prompts.
-- **M3.4A–C-2:** supervised OpenCode lifecycle, crash guardian, Bubblewrap filesystem sandbox, and runtime launch integration are implemented. **M3.4D (this PR):** loopback-only network namespace with a private Unix-socket API bridge, credential-free child environment, mandatory systemd cgroup resource limits, inherited rlimits, and guardian wall-clock limit. Outbound network is deliberately blocked; a separately reviewed provider egress/credential broker is still required before live provider use. Remote HTTP MCP tool server, session adapter, task/run integration, and reconnect/cancellation handling remain. Real provider execution remains **NO-GO**.
+- **M3.4A–D:** supervised OpenCode lifecycle, independent crash guardian, Bubblewrap filesystem and network isolation, private Unix-socket API bridge, credential-free child environment, mandatory systemd cgroup resource limits, inherited rlimits, and guardian wall-clock limit are merged. The complete Python 3.14 CI suite and real Bubblewrap integration tests pass. Outbound network is deliberately blocked; a separately reviewed provider egress/credential broker is required before live provider use. The session adapter, task/run integration, remote HTTP MCP tool server, and reconnect/cancellation handling remain. Real provider execution remains **NO-GO**.
 - **M4–M7:** not started. PTY terminal, additional providers, and cross-engine failover remain later milestones.
 
 The GitHub Actions workflow checks Python 3.14 compilation, browser-module syntax, and the full standard-library unittest suite. `AGENTS.md` is the concise, current guide for coding-agent sessions; this plan remains the formal milestone and safety contract.
@@ -1352,7 +1352,7 @@ Acceptance:
 
 ### M3 — OpenCode vertical slice
 
-**Status:** In progress. M3.1 (loopback HTTP/SSE client) and M3.2 (capability and tool discovery) are merged; neither enables process launch or live provider execution.
+**Status:** In progress. M3.1–M3.4D are merged. The supervised runtime and local isolation boundaries are implemented, but the runtime is not wired to task/run execution. Live provider execution remains disabled until an independently reviewed allowlisted egress and credential-broker design is implemented and validated.
 
 Completed foundations:
 
@@ -1363,8 +1363,8 @@ Completed foundations:
 
 Remaining deliverables:
 
-- OpenCode process manager
-- Version and auth detection
+- Independently reviewed allowlisted provider egress and credential-broker design/implementation (required before any live provider request; default-deny and fail-closed)
+- OpenCode session adapter and version/auth detection
 - Session creation and async prompts
 - SSE event ingestion
 - Normalized event mapping
@@ -1379,7 +1379,7 @@ Acceptance:
 
 - OpenCode official docs and usage terms are rechecked and recorded in `docs/capability-matrix.md` before any live smoke test.
 - `python3 -m unittest tests.test_opencode tests.test_runner -v` passes.
-- A disposable live task can be started, streamed, approved, denied, cancelled, and resumed.
+- A disposable live task can be started, streamed, approved, denied, cancelled, and resumed only after the egress/credential gate is accepted; until then, live provider execution stays disabled.
 - No duplicate writers; the project-lock test rejects a second concurrent run.
 - The OpenCode process group is cleaned up on exit and after cancellation.
 - A version mismatch produces a clear error and disables the adapter.
