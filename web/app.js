@@ -69,7 +69,6 @@ const state = {
 
 const taskPanel = initTaskPanel({
   api,
-  getProject: () => state.selectedProject,
   showError,
   onActivate: () => {
     if (state.dirty && !window.confirm("You have unsaved changes. Discard them and open this task?")) {
@@ -83,6 +82,11 @@ const taskPanel = initTaskPanel({
   setViewerHeader: (title, meta) => {
     el.viewerTitle.textContent = title;
     el.viewerMeta.textContent = meta;
+  },
+  onClose: () => {
+    el.welcomePanel.hidden = false;
+    el.viewerTitle.textContent = "Choose a file";
+    el.viewerMeta.textContent = "";
   },
 });
 
@@ -777,10 +781,13 @@ async function refreshAll() {
   try {
     await loadProjects();
     if (state.selectedProject) {
+      const taskViewOpen = taskPanel.isViewing();
       const file = state.currentFile;
-      await loadDirectory(state.currentDir);
-      if (file) {
-        await openFile(file);
+      if (!taskViewOpen) {
+        await loadDirectory(state.currentDir);
+        if (file) {
+          await openFile(file);
+        }
       }
       await taskPanel.refresh();
     }

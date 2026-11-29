@@ -291,6 +291,10 @@ export function initTaskPanel(config) {
   renderList();
   return {
     async setProject(nextProject) {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
       project = nextProject;
       tasks = [];
       selectedTaskId = null;
@@ -306,8 +310,16 @@ export function initTaskPanel(config) {
       detailVersion += 1;
       el.panel.hidden = true;
       renderList();
+      options.onClose();
+    },
+    isViewing() {
+      return Boolean(selectedTaskId && !el.panel.hidden);
     },
     reset() {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
       project = null;
       tasks = [];
       selectedTaskId = null;
