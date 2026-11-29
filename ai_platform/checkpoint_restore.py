@@ -195,7 +195,8 @@ class CheckpointRestoreService:
                     os.close(fd)
                     fd = -1
                     return None, chain, "missing_parent"
-                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()\n                        or info.st_mode & (0o022 | stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)):
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                        or info.st_mode & (0o022 | stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)):
                     os.close(fd)
                     fd = -1
                     return None, chain, "unsafe_parent"
