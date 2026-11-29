@@ -928,8 +928,17 @@ class CheckpointRestoreService:
             root: Path | None = None
             try:
                 checkpoint = self.checkpoints.get(project_id, checkpoint_id)
-                if checkpoint["status"] != "complete" or checkpoint["checkpoint_commit_sha"] != payload["checkpoint_commit_sha"]:
-                    raise AppError(409, "restore_checkpoint_changed", "The selected checkpoint changed or is not restorable.")
+                if (
+                    payload.get("project_id") != project_id
+                    or payload.get("checkpoint_id") != checkpoint_id
+                    or payload.get("selected_paths") != [item.get("path") for item in payload.get("paths", [])]
+                    or checkpoint["status"] != "complete"
+                    or checkpoint["checkpoint_commit_sha"] != payload["checkpoint_commit_sha"]
+                    or checkpoint["base_tree_sha"] != payload["base_tree_sha"]
+                    or checkpoint["target_tree_sha"] != payload["target_tree_sha"]
+                    or checkpoint["object_format"] != payload["object_format"]
+                ):
+                    raise AppError(409, "restore_checkpoint_changed", "The selected checkpoint or preview identity changed and is no longer restorable.")
                 path_rows = payload["paths"]
                 if any(item["status"] == "not_restorable" for item in path_rows):
                     raise AppError(409, "restore_path_unsupported", "The selection contains paths that cannot be restored safely.")
