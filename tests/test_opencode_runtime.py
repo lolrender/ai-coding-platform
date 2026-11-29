@@ -29,16 +29,19 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "for index, value in enumerate(args[:-2]):\n"
             "    if value in ('--ro-bind', '--bind') and index + 2 < len(args):\n"
             "        mounts[args[index + 2]] = args[index + 1]\n"
-            "def mapped(path):\n"
-            "    for target, source in sorted(mounts.items(), key=lambda pair: len(pair[0]), reverse=True):\n"
-            "        if path == target or path.startswith(target + '/'):\n"
-            "            return source + path[len(target):]\n"
-            "    return path\n"
-            "separator = args.index('--')\n"
-            "command = [mapped(value) for value in args[separator + 1:]]\n"
-            "cwd = mapped(args[args.index('--chdir') + 1])\n"
-            "os.chdir(cwd)\n"
-            "os.execvpe(command[0], command, os.environ)\n",
+            "def mapped(path):\\n"
+            "    for target, source in sorted(mounts.items(), key=lambda pair: len(pair[0]), reverse=True):\\n"
+            "        if path == target or path.startswith(target + '/'):\\n"
+            "            return source + path[len(target):]\\n"
+            "    return path\\n"
+            "separator = args.index('--')\\n"
+            "command = [mapped(value) for value in args[separator + 1:]]\\n"
+            "environment = os.environ.copy()\\n"
+            "for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'TMPDIR'):\\n"
+            "    if environment.get(key): environment[key] = mapped(environment[key])\\n"
+            "cwd = mapped(args[args.index('--chdir') + 1])\\n"
+            "os.chdir(cwd)\\n"
+            "os.execvpe(command[0], command, environment)\\n".environ)\n",
             encoding="utf-8",
         )
         self.fake_bwrap.chmod(0o700)
@@ -175,7 +178,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertFalse(process_running(guardian_pid), "guardian did not exit after cleanup")
 
-    def test_wait_until_ready_requires_authenticated_healthy_api(self) -> None:
+    def test_wait_until_ready_requires_healthy_api(self) -> None:
         source = (
             "import json, sys\n"
             "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
@@ -264,7 +267,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
 
 
     def test_stop_kills_descendants_that_outlive_the_session_leader(self) -> None:
-        child_pid_file = self.root / "child.pid"
+        child_pid_file = self.workspace / "child.pid"
         child_pid_path = repr(str(child_pid_file))
         parent_source = (
             "import os, signal, sys, time\n"

@@ -19,12 +19,11 @@ def _enable_loopback() -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
         request = bytearray(40)
         request[:2] = b"lo"
-        current = fcntl.ioctl(control.fileno(), 0x8913, request)
-        flags = struct.unpack_from("H", current, 16)[0]
+        fcntl.ioctl(control.fileno(), 0x8913, request, True)
+        flags = struct.unpack_from("H", request, 16)[0]
         if not flags & 0x1:
-            updated = bytearray(current)
-            struct.pack_into("H", updated, 16, flags | 0x1)
-            fcntl.ioctl(control.fileno(), 0x8914, updated)
+            struct.pack_into("H", request, 16, flags | 0x1)
+            fcntl.ioctl(control.fileno(), 0x8914, request, True)
 
 
 class _BridgeHandler(socketserver.BaseRequestHandler):

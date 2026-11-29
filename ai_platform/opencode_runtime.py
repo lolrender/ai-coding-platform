@@ -471,7 +471,6 @@ class OpenCodeRuntime:
             if self._temporary is not None:
                 self._temporary.cleanup()
                 self._temporary = None
-            self._password = None
             self._closed = True
 
     def __enter__(self) -> "OpenCodeRuntime":
