@@ -16,7 +16,7 @@ A browser-first local coding workspace: the dashboard, project browser, editor, 
 - Inspect interrupted or partially completed restore operations and their recovery checkpoints.
 - Create task records, save progress/context notes, and review persisted activity, run records, and approval history.
 - Create isolated per-run workspaces, inspect changes, review them, apply selected changes, and inspect/finalize recovery data through the authenticated HTTP API.
-- Use the OpenCode v1 protocol foundation: a loopback-only HTTP/SSE client with capability and permission discovery. This is not yet connected to live agent execution.
+- Use the OpenCode v1 HTTP/SSE client and a supervised runtime isolated with Bubblewrap, a private Unix-socket API bridge, credential-free child environment, and enforced resource limits. The runtime is not yet connected to task/run execution.
 
 ## Run locally
 
@@ -41,7 +41,7 @@ Restore is a deliberate, multi-step operation:
 
 ## Important execution boundary
 
-The task UI currently manages plans, notes, and persisted history only. Saving a task does not launch an AI coding agent, and the UI does not create a run record as a substitute for execution. The OpenCode v1 client and capability discovery are protocol-only foundations; there is no process manager or live prompt submission. Real provider execution remains disabled until process isolation, listener/network containment, credential separation, cancellation, and resource limits pass their security gates.
+The task UI currently manages plans, notes, and persisted history only. Saving a task does not launch an AI coding agent. The OpenCode v1 client and supervised process runtime are implemented, including filesystem/network isolation, a private Unix-socket API bridge, credential separation, and resource limits, but they are not connected to task/run execution. Outbound networking is intentionally blocked. Real provider execution remains disabled until a separately reviewed allowlisted egress and credential-broker design, session adapter, task/run integration, and cancellation/recovery flow are implemented and validated.
 
 The workspace API is a backend capability. Changes are not written to a project merely because a task or workspace exists: the explicit review/apply flow is required, and recovery data must be handled before discard.
 
