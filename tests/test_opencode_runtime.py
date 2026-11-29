@@ -41,7 +41,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "    if environment.get(key): environment[key] = mapped(environment[key])\n"
             "cwd = mapped(args[args.index('--chdir') + 1])\n"
             "os.chdir(cwd)\n"
-            "os.execvpe(command[0], command, environment)\n"
+            "os.execvpe(command[0], command, environment)\n",
             encoding="utf-8",
         )
         self.fake_bwrap.chmod(0o700)
