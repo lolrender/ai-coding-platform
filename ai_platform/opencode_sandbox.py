@@ -106,6 +106,7 @@ def build_filesystem_sandbox_command(
         "--unshare-pid",
         "--unshare-ipc",
         "--unshare-uts",
+        "--unshare-user",
         "--disable-userns",
         "--ro-bind", "/usr", "/usr",
         "--symlink", "usr/bin", "/bin",

@@ -48,6 +48,7 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
         self.assertIn("--unshare-pid", command)
         self.assertIn("--unshare-ipc", command)
         self.assertIn("--unshare-uts", command)
+        self.assertIn("--unshare-user", command)
         self.assertIn("--disable-userns", command)
         self.assertNotIn("--clearenv", command)
         self.assertNotIn("test-secret-not-for-logs", command)
@@ -69,7 +70,8 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
         command = self.build(external, [])
         joined = "\n".join(command)
         self.assertIn(f"--ro-bind\n{external.resolve()}\n/opt/ai-platform/opencode", joined)
-        self.assertEqual(command[-2], "/opt/ai-platform/opencode")
+        executable_index = command.index("--") + 1
+        self.assertEqual(command[executable_index], "/opt/ai-platform/opencode")
 
     def test_rejects_broad_host_directories_as_workspace(self) -> None:
         for broad_path in (Path("/"), Path("/home"), Path("/tmp"), Path.home()):
