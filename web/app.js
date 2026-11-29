@@ -1220,7 +1220,12 @@ async function confirmCheckpointRestore() {
       el.restorePathList.hidden = false;
       el.restoreReviewButton.parentElement.hidden = false;
       el.restoreReviewButton.disabled = false;
-      if (["restore_recovery_required", "restore_stopped_with_recovery_point"].includes(error.code)) {
+      if ([
+        "restore_recovery_required",
+        "restore_stopped_with_recovery_point",
+        "restore_recovery_checkpoint_incomplete",
+        "restore_recovery_coverage_incomplete",
+      ].includes(error.code)) {
         await loadCheckpoints();
       }
     }
