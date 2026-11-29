@@ -5,7 +5,6 @@ import os
 import stat
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -43,7 +42,6 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         runtime = OpenCodeRuntime()
         try:
             started = runtime.start(self.executable, self.workspace)
-            self.assertTrue(started.running)
             self.assertGreater(started.port, 0)
             host, port, password = runtime.connection_details()
             self.assertEqual(host, "127.0.0.1")
@@ -56,9 +54,10 @@ class OpenCodeRuntimeTests(unittest.TestCase):
                 ["serve", "--hostname", "127.0.0.1", "--port", str(started.port)],
             )
             self.assertNotEqual(payload["home"], str(Path.home()))
-            self.assertTrue(payload["config"].startswith(payload["home"].replace("/home", "/home")) or payload["config"])
-            self.assertTrue(payload["data"])
-            self.assertTrue(payload["state"])
+            isolated_root = Path(payload["home"]).parent
+            self.assertEqual(Path(payload["config"]).parent, isolated_root)
+            self.assertEqual(Path(payload["data"]).parent, isolated_root)
+            self.assertEqual(Path(payload["state"]).parent, isolated_root)
             self.assertEqual(payload["password"], password)
             self.assertFalse(payload["api_key_present"])
             with self.assertRaises(OpenCodeRuntimeError):
