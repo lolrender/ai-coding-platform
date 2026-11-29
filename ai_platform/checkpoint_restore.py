@@ -202,9 +202,15 @@ class CheckpointRestoreService:
                 except OSError as exc:
                     os.close(fd)
                     raise AppError(409, "restore_path_unsafe", "A parent directory changed during safe access.") from exc
-                opened = os.fstat(next_fd)
+                try:
+                    opened = os.fstat(next_fd)
+                except OSError as exc:
+                    os.close(next_fd)
+                    os.close(fd)
+                    raise AppError(409, "restore_path_unsafe", "A parent directory could not be verified safely.") from exc
                 if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                     os.close(next_fd)
+                    os.close(fd)
                     return None, chain, "changed_parent"
                 chain.append({"dev": opened.st_dev, "ino": opened.st_ino, "mode": opened.st_mode})
                 os.close(fd)
