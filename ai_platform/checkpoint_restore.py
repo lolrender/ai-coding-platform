@@ -64,6 +64,38 @@ class CheckpointRestoreService:
         self.runner = checkpoints.runner
         self._locks: dict[str, threading.Lock] = {}
         self._registry_lock = threading.Lock()
+        self._recover_interrupted_executions()
+
+    def _recover_interrupted_executions(self) -> None:
+        # The platform server holds a single-instance data-directory lock. Any
+        # execution left active when a new service is constructed was interrupted.
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, result_json FROM checkpoint_restore_previews WHERE state = 'executing'"
+            ).fetchall()
+            for row in rows:
+                try:
+                    result = json.loads(row["result_json"]) if row["result_json"] else {}
+                except (TypeError, json.JSONDecodeError):
+                    result = {}
+                if not isinstance(result, dict):
+                    result = {}
+                prior_phase = result.get("phase")
+                result["phase_before_interruption"] = prior_phase
+                result["status"] = "interrupted"
+                result["phase"] = "interrupted"
+                result["recovery_required"] = bool(result.get("pre_restore_checkpoint_id"))
+                result["files_may_have_changed"] = bool(
+                    result.get("files_may_have_changed") or prior_phase == "applying"
+                    or result.get("next_path")
+                )
+                result["message"] = (
+                    "The server stopped during checkpoint restoration. Inspect the listed paths and use the pre-restore checkpoint if recovery is needed."
+                )
+                connection.execute(
+                    "UPDATE checkpoint_restore_previews SET state = 'failed', result_json = ? WHERE id = ? AND state = 'executing'",
+                    (_json(result), row["id"]),
+                )
 
     def _lock_for(self, project_id: str) -> threading.Lock:
         with self._registry_lock:
@@ -133,6 +165,11 @@ class CheckpointRestoreService:
             raise AppError(409, "restore_git_state_unavailable", "The current branch could not be verified.")
         branch = branch_result.stdout.decode("utf-8", "strict").strip() if branch_result.returncode == 0 else None
         index_bytes = self._git(root, ["ls-files", "--stage", "-z"])
+        index_debug = self._git(root, ["ls-files", "--debug", "-z"])
+        index_fingerprint = hashlib.sha256(
+            len(index_bytes).to_bytes(8, "big") + index_bytes
+            + len(index_debug).to_bytes(8, "big") + index_debug
+        ).hexdigest()
         index: dict[str, dict[str, str]] = {}
         unmerged: list[str] = []
         for record in index_bytes.split(b"\0"):
@@ -156,7 +193,7 @@ class CheckpointRestoreService:
         return {
             "head": head,
             "branch": branch,
-            "index_sha256": hashlib.sha256(index_bytes).hexdigest(),
+            "index_sha256": index_fingerprint,
             "index": index,
             "unmerged": sorted(set(unmerged)),
         }
@@ -182,6 +219,21 @@ class CheckpointRestoreService:
             os.close(fd)
             raise AppError(409, "restore_project_unsafe", "The registered project root changed or has unsafe permissions.")
         return fd
+
+    @staticmethod
+    def _root_identity(info: os.stat_result) -> dict[str, int]:
+        # Directory mtime/ctime change as restored files are added or removed.
+        return {"dev": info.st_dev, "ino": info.st_ino, "mode": info.st_mode, "uid": info.st_uid}
+
+    def _verify_root_identity(self, root: Path, root_fd: int, expected: dict[str, int]) -> None:
+        try:
+            opened = self._root_identity(os.fstat(root_fd))
+            path_info = os.lstat(root)
+            named = self._root_identity(path_info)
+        except OSError as exc:
+            raise AppError(409, "restore_project_changed", "The registered project root changed during restore.") from exc
+        if not stat.S_ISDIR(path_info.st_mode) or stat.S_ISLNK(path_info.st_mode) or opened != expected or named != expected:
+            raise AppError(409, "restore_project_changed", "The registered project root changed during restore.")
 
     def _open_parent(self, root_fd: int, parts: tuple[str, ...]) -> tuple[int | None, list[dict[str, int]], str | None]:
         fd = os.dup(root_fd)
@@ -428,6 +480,7 @@ class CheckpointRestoreService:
                 raise AppError(409, "restore_unmerged_index", "Resolve all unmerged Git index entries before restoring.", {"paths": repo_state["unmerged"][:100]})
             root_fd = self._open_root(root)
             try:
+                root_identity = self._root_identity(os.fstat(root_fd))
                 total_current_bytes = 0
                 total_target_bytes = 0
                 path_rows: list[dict[str, Any]] = []
@@ -570,6 +623,7 @@ class CheckpointRestoreService:
                     "head": repo_state["head"],
                     "branch": repo_state["branch"],
                     "index_sha256": repo_state["index_sha256"],
+                    "root_identity": root_identity,
                     "selected_paths": selected,
                     "overwrite_conflicts": overwrite,
                     "path_fingerprints": path_fingerprints,
