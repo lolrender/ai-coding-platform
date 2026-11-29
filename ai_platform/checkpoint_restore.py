@@ -1021,7 +1021,7 @@ class CheckpointRestoreService:
                     and repository_state["branch"] == payload["branch"]
                     if repository_state is not None else None
                 )
-                files_may_have_changed = any(item.get("status") == "applied" for item in outcomes)
+                files_may_have_changed = any(item.get("status") in {"applied", "failed"} for item in outcomes)
                 result = {
                     "status": "failed",
                     "project_id": project_id,
@@ -1043,9 +1043,9 @@ class CheckpointRestoreService:
                         500 if files_may_have_changed else 409,
                         "restore_recovery_required" if files_may_have_changed else "restore_stopped_with_recovery_point",
                         (
-                            "Restore stopped after changes may have been applied. A pre-restore recovery checkpoint is available."
+                            f"Restore stopped after changes may have been applied. Recovery checkpoint {pre_restore_id} is available."
                             if files_may_have_changed
-                            else "Restore stopped before applying files. A pre-restore recovery checkpoint is available."
+                            else f"Restore stopped before applying files. Recovery checkpoint {pre_restore_id} is available."
                         ),
                         {
                             "pre_restore_checkpoint_id": pre_restore_id,
