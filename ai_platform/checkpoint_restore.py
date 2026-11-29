@@ -890,6 +890,7 @@ class CheckpointRestoreService:
             pre_restore_id: str | None = None
             outcomes: list[dict[str, Any]] = []
             created_directories: dict[str, dict[str, int]] = {}
+            root: Path | None = None
             try:
                 checkpoint = self.checkpoints.get(project_id, checkpoint_id)
                 if checkpoint["status"] != "complete" or checkpoint["checkpoint_commit_sha"] != payload["checkpoint_commit_sha"]:
@@ -1005,6 +1006,22 @@ class CheckpointRestoreService:
                 finally:
                     os.close(root_fd)
             except Exception as exc:
+                repository_state: dict[str, Any] | None = None
+                if root is not None:
+                    try:
+                        repository_state = self._repository_state(root, payload["object_format"])
+                    except Exception:
+                        repository_state = None
+                index_preserved = (
+                    repository_state["index_sha256"] == payload["index_sha256"]
+                    if repository_state is not None else None
+                )
+                head_preserved = (
+                    repository_state["head"] == payload["head"]
+                    and repository_state["branch"] == payload["branch"]
+                    if repository_state is not None else None
+                )
+                files_may_have_changed = any(item.get("status") == "applied" for item in outcomes)
                 result = {
                     "status": "failed",
                     "project_id": project_id,
@@ -1012,9 +1029,30 @@ class CheckpointRestoreService:
                     "pre_restore_checkpoint_id": pre_restore_id,
                     "paths": outcomes,
                     "error": getattr(exc, "code", "restore_failed"),
-                    "message": getattr(exc, "message", "Restore was stopped before completion."),
-                    "index_preserved": True,
-                    "head_preserved": True,
+                    "message": getattr(exc, "message", str(exc) or "Restore was stopped before completion."),
+                    "index_preserved": index_preserved,
+                    "head_preserved": head_preserved,
+                    "files_may_have_changed": files_may_have_changed,
                 }
-                self._mark_preview(preview_id, "failed", result)
+                try:
+                    self._mark_preview(preview_id, "failed", result)
+                except Exception:
+                    pass
+                if pre_restore_id is not None:
+                    raise AppError(
+                        500 if files_may_have_changed else 409,
+                        "restore_recovery_required" if files_may_have_changed else "restore_stopped_with_recovery_point",
+                        (
+                            "Restore stopped after changes may have been applied. A pre-restore recovery checkpoint is available."
+                            if files_may_have_changed
+                            else "Restore stopped before applying files. A pre-restore recovery checkpoint is available."
+                        ),
+                        {
+                            "pre_restore_checkpoint_id": pre_restore_id,
+                            "paths": outcomes,
+                            "files_may_have_changed": files_may_have_changed,
+                            "index_preserved": index_preserved,
+                            "head_preserved": head_preserved,
+                        },
+                    ) from exc
                 raise
