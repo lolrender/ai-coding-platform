@@ -230,7 +230,6 @@ class CheckpointService:
         directories: dict[tuple[bytes, ...], tuple[int, ...]] = {(): root_signature}
         entries: list[dict[str, Any]] = []
         unsupported: list[dict[str, str]] = []
-        all_paths: list[str] = []
         gitlink_set = set(gitlinks)
         queue: deque[tuple[bytes, ...]] = deque([()])
         seen_entries = 0
@@ -314,37 +313,27 @@ class CheckpointService:
                             "kind": kind,
                             "reason": reason,
                         })
-                        all_paths.append(text_path)
             finally:
                 os.close(directory_fd)
 
-        # Git's own ignore engine is used in a single bounded, NUL-delimited batch.
-        candidate_paths = [item["path_bytes"] for item in entries if item["kind"] in ("file", "unsupported")]
-        ignored: set[bytes] = set()
-        if candidate_paths:
-            with tempfile.TemporaryFile(mode="w+b") as source:
-                for path in candidate_paths:
-                    source.write(path + b"\0")
-                source.flush()
-                source.seek(0)
-                result = self.runner.run(
-                    root,
-                    ["check-ignore", "-z", "--stdin"],
-                    stdin_fd=source.fileno(),
-                    max_bytes=self.config.max_git_output_bytes,
-                )
-            if result.truncated or result.returncode not in (0, 1):
-                raise AppError(
-                    503,
-                    "checkpoint_ignore_failed",
-                    "Git could not evaluate project ignore rules.",
-                    {
-                        "returncode": result.returncode,
-                        "truncated": bool(result.truncated),
-                        "stderr": result.stderr.decode("utf-8", "replace")[:512],
-                    },
-                )
-            ignored = {value for value in result.stdout.split(b"\0") if value}
+        # Enumerate ignored, untracked paths through Git's exclude engine.
+        # Do not feed filesystem names to check-ignore: the shared Git runner
+        # intentionally enables --literal-pathspecs, which check-ignore rejects.
+        # ls-files provides the same ignored/untracked classification without
+        # pathspec parsing and preserves arbitrary path bytes with -z.
+        result = self.runner.run(
+            root,
+            ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+            max_bytes=self.config.max_git_output_bytes,
+        )
+        if result.truncated or result.returncode != 0:
+            raise AppError(
+                503,
+                "checkpoint_ignore_failed",
+                "Git could not evaluate project ignore rules.",
+                {"returncode": result.returncode, "truncated": bool(result.truncated)},
+            )
+        ignored = {value for value in result.stdout.split(b"\\0") if value}
 
         selected: list[dict[str, Any]] = []
         skipped_ignored: list[str] = []
