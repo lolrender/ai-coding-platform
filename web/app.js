@@ -1067,7 +1067,12 @@ function renderFinalRestorePreview(preview) {
     item.append(diff);
     el.restoreDiffList.append(item);
   }
-  el.restoreFinalWarning.textContent = "Final preview is bound to the current HEAD, index, selected paths, and affected file states. It expires in five minutes. A complete pre-restore checkpoint is created before the first write. The Git index and branch are never restored.";
+  const willWrite = preview.paths.some(row =>
+    row.status !== "already_target" && (!row.conflict || preview.overwrite_conflicts.includes(row.path))
+  );
+  el.restoreFinalWarning.textContent = willWrite
+    ? "Final preview is bound to the current HEAD, index, selected paths, and affected file states. It expires in five minutes. A complete pre-restore checkpoint is created before the first write. The Git index and branch are never restored."
+    : "No selected path requires a file write. Unapproved conflicts will be skipped, and no recovery checkpoint will be created. The Git index and branch are never restored.";
   el.restoreFinalPanel.hidden = false;
   el.restoreResultPanel.hidden = true;
   el.restoreConfirmButton.disabled = false;
@@ -1080,17 +1085,29 @@ async function confirmCheckpointRestore() {
   const preview = state.restoreFinal;
   if (!project || !checkpoint || !preview) return;
   const skipped = preview.paths.filter(row => row.conflict && !preview.overwrite_conflicts.includes(row.path)).length;
-  const message = `Restore ${preview.selected_paths.length} selected paths? A complete pre-restore checkpoint will be created first. ${preview.overwrite_conflicts.length} conflicting paths are approved for overwrite; ${skipped} unapproved conflicts will be skipped. The Git index, HEAD, and branch will not be changed.`;
+  const willWrite = preview.paths.some(row =>
+    row.status !== "already_target" && (!row.conflict || preview.overwrite_conflicts.includes(row.path))
+  );
+  const recoveryMessage = willWrite
+    ? "A complete pre-restore checkpoint will be created before the first write."
+    : "No file writes are needed, so no recovery checkpoint will be created.";
+  const message = `Restore ${preview.selected_paths.length} selected paths? ${recoveryMessage} ${preview.overwrite_conflicts.length} conflicting paths are approved for overwrite; ${skipped} unapproved conflicts will be skipped. The Git index, HEAD, and branch will not be changed.`;
   if (!window.confirm(message)) return;
   setBusy(el.restoreConfirmButton, true);
+  let completed = false;
   try {
     const result = await api("POST", restoreEndpoint(checkpoint.id, "restore"), {
       preview_token: preview.preview_token,
       confirm: true,
       overwrite_conflicts: preview.overwrite_conflicts,
     });
+    completed = true;
     el.restoreResultPanel.hidden = false;
-    el.restoreResultTitle.textContent = result.status === "partial_failure" ? "Restore stopped with errors" : "Restore finished";
+    el.restoreResultTitle.textContent = result.status === "partial_failure"
+      ? "Restore stopped with errors"
+      : result.status === "completed_with_skips"
+        ? "Restore finished with conflicts skipped"
+        : "Restore finished";
     el.restoreResultNote.textContent = result.pre_restore_checkpoint_id
       ? `Recovery checkpoint: ${result.pre_restore_checkpoint_id}. It protects supported working-tree bytes only, not the Git index or staged/unstaged distinction.`
       : "No file writes were needed, so no pre-restore checkpoint was created.";
@@ -1107,6 +1124,7 @@ async function confirmCheckpointRestore() {
     showError(error);
   } finally {
     setBusy(el.restoreConfirmButton, false);
+    if (completed) el.restoreConfirmButton.disabled = true;
   }
 }
 
