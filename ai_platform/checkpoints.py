@@ -843,7 +843,7 @@ class CheckpointService:
                     "byte_count": byte_count,
                     "manifest_sha256": manifest_sha256,
                     "manifest": manifest,
-                    "restore_allowed": False,
+                    "restore_allowed": status == "complete",
                 }
             except BaseException:
                 if ref_created:
@@ -871,7 +871,7 @@ class CheckpointService:
                    FROM checkpoints WHERE project_id = ? ORDER BY created_at DESC, id DESC""",
                 (project_id,),
             ).fetchall()
-        return [dict(row) | {"restore_allowed": False} for row in rows]
+        return [dict(row) | {"restore_allowed": row["status"] == "complete"} for row in rows]
 
     def get(self, project_id: str, checkpoint_id: str) -> dict[str, Any]:
         if _ID.fullmatch(checkpoint_id) is None:
@@ -984,5 +984,5 @@ class CheckpointService:
         return dict(row) | {
             "manifest": manifest,
             "manifest_json": None,
-            "restore_allowed": False,
+            "restore_allowed": row["status"] == "complete",
         }
