@@ -215,6 +215,7 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
             {"sessionID": "ses_fixture", "text": "hello"},
         )
         self.assertEqual(events[1].event, "message")
+        self.assertEqual(events[1].event_id, "1")
         self.assertEqual(events[1].data, "plain-message")
 
     def test_http_errors_do_not_echo_credentials_or_response_bodies(self) -> None:
