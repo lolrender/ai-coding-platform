@@ -356,7 +356,7 @@ class CheckpointRestoreService:
         selected_paths: object,
         overwrite_conflicts: object,
     ) -> dict[str, Any]:
-        selected = self._validate_path_list(selected_paths, "selected_paths", required=True)
+        selected = self._validate_path_list(selected_paths, "selected_paths", required=False)
         overwrite = self._validate_path_list(overwrite_conflicts, "overwrite_conflicts", required=False)
         if not set(overwrite).issubset(selected):
             raise AppError(400, "restore_invalid_selection", "Conflict approvals must be selected restore paths.")
@@ -377,6 +377,8 @@ class CheckpointRestoreService:
             )
             if not delta:
                 raise AppError(409, "restore_no_changes", "This checkpoint contains no restorable changes relative to its base.")
+            if not selected:
+                selected = delta
             if not set(selected).issubset(delta):
                 raise AppError(400, "restore_invalid_selection", "The selected paths are not all part of this checkpoint's restore delta.")
             repo_state = self._repository_state(root, object_format)
@@ -670,8 +672,6 @@ class CheckpointRestoreService:
                 if any(item["status"] == "not_restorable" for item in path_rows):
                     raise AppError(409, "restore_path_unsupported", "The selection contains paths that cannot be restored safely.")
                 conflicts = sorted(item["path"] for item in path_rows if item.get("conflict"))
-                if not set(conflicts).issubset(set(approved)):
-                    raise AppError(409, "restore_conflicts_unapproved", "Every conflicting path requires its own explicit approval.", {"paths": conflicts})
                 project = self.projects.require(project_id)
                 root = Path(project.path)
                 if root.resolve(strict=True).as_posix() != project.path:
@@ -691,29 +691,39 @@ class CheckpointRestoreService:
                         actual, _ = self._capture_path(root_fd, path, payload["object_format"])
                         if actual != expected:
                             raise AppError(409, "restore_preview_stale", "An affected file changed after preview; create a new preview.", {"path": path})
-                    # A fresh, complete recovery point is mandatory before any project write.
-                    pre_restore = self.checkpoints.create(project_id)
-                    pre_restore_id = pre_restore["id"]
-                    verified_recovery = self.checkpoints.get(project_id, pre_restore_id)
-                    if verified_recovery["status"] != "complete":
-                        raise AppError(409, "restore_recovery_checkpoint_incomplete", "The pre-restore recovery checkpoint is incomplete; no files were changed.", {"checkpoint_id": pre_restore_id})
+                    applicable = [
+                        item for item in path_rows
+                        if item["status"] != "already_target"
+                        and (not item.get("conflict") or item["path"] in approved)
+                    ]
+                    # A fresh, complete recovery point is mandatory before the first project write.
+                    if applicable:
+                        pre_restore = self.checkpoints.create(project_id)
+                        pre_restore_id = pre_restore["id"]
+                        verified_recovery = self.checkpoints.get(project_id, pre_restore_id)
+                        if verified_recovery["status"] != "complete":
+                            raise AppError(409, "restore_recovery_checkpoint_incomplete", "The pre-restore recovery checkpoint is incomplete; no files were changed.", {"checkpoint_id": pre_restore_id})
                     # Checkpoint creation must not have changed the repository or any selected path.
                     repo_after_checkpoint = self._repository_state(root, payload["object_format"])
-                    if (
+                    if applicable and (
                         repo_after_checkpoint["head"] != payload["head"]
                         or repo_after_checkpoint["branch"] != payload["branch"]
                         or repo_after_checkpoint["index_sha256"] != payload["index_sha256"]
                     ):
                         raise AppError(409, "restore_preview_stale", "Repository state changed while creating the recovery checkpoint; no files were changed.")
-                    for path, expected in payload["path_fingerprints"].items():
-                        actual, _ = self._capture_path(root_fd, path, payload["object_format"])
-                        if actual != expected:
-                            raise AppError(409, "restore_preview_stale", "An affected file changed while creating the recovery checkpoint; no files were changed.", {"path": path})
+                    if applicable:
+                        for path, expected in payload["path_fingerprints"].items():
+                            actual, _ = self._capture_path(root_fd, path, payload["object_format"])
+                            if actual != expected:
+                                raise AppError(409, "restore_preview_stale", "An affected file changed while creating the recovery checkpoint; no files were changed.", {"path": path})
                     for item in payload["paths"]:
                         path = item["path"]
                         expected = payload["path_fingerprints"][path]
                         if item["status"] == "already_target":
                             outcomes.append({"path": path, "status": "already_target", "action": "none"})
+                            continue
+                        if item.get("conflict") and path not in approved:
+                            outcomes.append({"path": path, "status": "skipped_conflict", "reason": item.get("conflict_reasons", [])})
                             continue
                         target_entry = item.get("target")
                         try:
@@ -750,7 +760,7 @@ class CheckpointRestoreService:
                             outcomes.append({"path": path, "status": "failed", "reason": "post_restore_verification_failed"})
                     failed = any(item["status"] == "failed" for item in outcomes)
                     result = {
-                        "status": "partial_failure" if failed else "completed",
+                        "status": "partial_failure" if failed else ("completed_with_skips" if any(item["status"] == "skipped_conflict" for item in outcomes) else "completed"),
                         "project_id": project_id,
                         "checkpoint_id": checkpoint_id,
                         "pre_restore_checkpoint_id": pre_restore_id,
