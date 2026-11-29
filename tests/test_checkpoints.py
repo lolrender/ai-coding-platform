@@ -143,6 +143,31 @@ class CheckpointApiTests(unittest.TestCase):
             detail.json()["manifest_sha256"],
         )
 
+    def test_creation_batches_blob_and_tree_object_commands(self) -> None:
+        nested = self.root / "nested" / "deep"
+        nested.mkdir(parents=True)
+        (nested / "file.txt").write_bytes(b"nested\\x00content")
+        service = self.harness.server.checkpoints
+        real_run = service.runner.run
+        calls: list[list[str]] = []
+
+        def record_git(cwd, args, **kwargs):
+            if args and args[0] in ("hash-object", "mktree"):
+                calls.append(list(args))
+            return real_run(cwd, args, **kwargs)
+
+        with patch.object(service.runner, "run", side_effect=record_git):
+            response = self.harness.request("POST", self.collection_url, body={})
+
+        self.assertEqual(response.status, 201, response.text)
+        blob_calls = [args for args in calls if args[0] == "hash-object"]
+        tree_calls = [args for args in calls if args[0] == "mktree"]
+        self.assertEqual(len(blob_calls), 1)
+        self.assertIn("--stdin-paths", blob_calls[0])
+        self.assertIn("--no-filters", blob_calls[0])
+        self.assertEqual(len(tree_calls), 3)
+        self.assertTrue(all("--batch" in args and "-z" in args for args in tree_calls))
+
     def test_checkpoint_root_open_rejects_symlinked_ancestor(self) -> None:
         base = Path(self.harness.temp_dir.name) / "root-open-test"
         actual_parent = base / "actual"
