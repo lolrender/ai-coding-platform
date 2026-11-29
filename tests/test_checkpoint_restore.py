@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -263,6 +264,43 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         expired = self.execute(preview.json())
         self.assertEqual(expired.status, 409)
         self.assertEqual(expired.json()["error"]["code"], "restore_preview_expired")
+
+    def test_oversized_current_file_is_marked_not_restorable(self) -> None:
+        (self.root / "large.txt").write_bytes(b"old")
+        created = self.harness.request("POST", self.collection_url, body={})
+        self.assertEqual(created.status, 201, created.text)
+        self.harness.server.checkpoint_restore.config = replace(
+            self.harness.server.checkpoint_restore.config,
+            restore_max_file_bytes=4,
+        )
+        (self.root / "large.txt").write_bytes(b"newer")
+        url = self.collection_url + "/" + created.json()["id"] + "/restore-preview"
+        response = self.harness.request(
+            "POST", url,
+            body={"selected_paths": ["large.txt"], "overwrite_conflicts": []},
+        )
+        self.assertEqual(response.status, 200, response.text)
+        self.assertEqual(response.json()["paths"][0]["status"], "not_restorable")
+        self.assertEqual(response.json()["paths"][0]["reason"], "file_too_large")
+
+    def test_total_current_file_inspection_limit_is_enforced(self) -> None:
+        (self.root / "first.txt").write_bytes(b"old")
+        (self.root / "second.txt").write_bytes(b"old")
+        created = self.harness.request("POST", self.collection_url, body={})
+        self.assertEqual(created.status, 201, created.text)
+        self.harness.server.checkpoint_restore.config = replace(
+            self.harness.server.checkpoint_restore.config,
+            restore_max_total_bytes=4,
+        )
+        (self.root / "first.txt").write_bytes(b"new")
+        (self.root / "second.txt").write_bytes(b"new")
+        url = self.collection_url + "/" + created.json()["id"] + "/restore-preview"
+        response = self.harness.request(
+            "POST", url,
+            body={"selected_paths": ["first.txt", "second.txt"], "overwrite_conflicts": []},
+        )
+        self.assertEqual(response.status, 413)
+        self.assertEqual(response.json()["error"]["code"], "restore_selection_too_large")
 
     def test_incomplete_checkpoint_cannot_be_previewed(self) -> None:
         (self.root / "tracked.txt").unlink()
