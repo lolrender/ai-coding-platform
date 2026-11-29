@@ -83,7 +83,12 @@ def _permission_patterns(value: object) -> list[str]:
     return result
 
 
-def decode_opencode_event(event: OpenCodeEvent, session_id: str) -> AgentEvent | None:
+def decode_opencode_event(
+    event: OpenCodeEvent,
+    session_id: str,
+    *,
+    allow_unscoped_session_error: bool = False,
+) -> AgentEvent | None:
     if not isinstance(session_id, str) or not session_id or len(session_id) > 128:
         raise ValueError("OpenCode session ID is invalid.")
     envelope = parse_opencode_event(event)
@@ -119,12 +124,14 @@ def decode_opencode_event(event: OpenCodeEvent, session_id: str) -> AgentEvent |
     }
     if event_type not in session_event_types:
         return None
-    # OpenCode v1.19.4 makes sessionID optional on session.error.
-    # A session-scoped error is filtered normally; an unscoped error is
-    # relevant to the active stream and is normalized without raw details.
+    # v1.19.4 permits an unscoped session.error. Only attribute it to
+    # this run when the caller has proved the server is single-session.
     if event_type == "session.error":
         candidate = properties.get("sessionID")
-        if candidate is not None:
+        if candidate is None:
+            if not allow_unscoped_session_error:
+                return None
+        else:
             if not isinstance(candidate, str) or not candidate:
                 raise OpenCodeProtocolError("OpenCode session error ID is malformed.")
             if candidate != session_id:
