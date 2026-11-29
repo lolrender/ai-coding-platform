@@ -298,17 +298,33 @@ class TestGitRunnerStdin(BaseGitTest):
                 )
                 (repo.project / ".gitattributes").write_text("*.bin filter=bad\n", encoding="utf-8")
                 payload = b"unfiltered\x00payload"
+                positive = subprocess.run(
+                    [
+                        "git", "-C", str(repo.project),
+                        "hash-object", "--stdin", "--path=payload.bin",
+                    ],
+                    input=payload,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=os.environ,
+                    check=True,
+                )
+                self.assertTrue(marker.exists(), "positive control must execute the configured clean filter")
+                marker.unlink()
                 with tempfile.TemporaryFile() as source:
                     source.write(payload)
                     source.flush()
                     source.seek(0)
                     result = runner.run(
                         repo.project,
-                        ["hash-object", "-w", "--stdin", "--no-filters"],
+                        ["hash-object", "-w", "--stdin", "--path=payload.bin", "--no-filters"],
                         stdin_fd=source.fileno(),
                     )
                 self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
-                self.assertFalse(marker.exists(), "raw object creation must bypass clean filters")
+                self.assertFalse(marker.exists(), "supervised raw object creation must bypass clean filters")
+                object_id = result.stdout.strip().decode("ascii")
+                readback = runner.run(repo.project, ["cat-file", "blob", object_id])
+                self.assertEqual(readback.stdout, payload)
 
     def test_stdin_rejects_pipe_descriptors(self):
         runner = git_service.GitRunner(self.cfg)
