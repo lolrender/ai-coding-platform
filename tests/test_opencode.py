@@ -194,8 +194,9 @@ class OpenCodeHTTPClientTests(unittest.TestCase):
         )
         requests = OpenCodeFixtureHandler.requests
         self.assertEqual(requests[0], ("POST", "/session", {"title": "Fixture session"}))
+        self.assertEqual(requests[1], ("GET", "/experimental/tool/ids", None))
         self.assertEqual(
-            requests[1],
+            requests[2],
             (
                 "POST",
                 "/session/ses_fixture/prompt_async",
