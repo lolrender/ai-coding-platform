@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/styles/base.css">
   <link rel="stylesheet" href="/styles/layout.css">
   <link rel="stylesheet" href="/styles/theme-dark.css">
+  <link rel="stylesheet" href="/styles/task-panel.css">
   <link rel="stylesheet" href="/vendor/codemirror/codemirror.css">
   <script src="/vendor/codemirror/codemirror.js"></script>
   <script src="/vendor/codemirror/javascript.js"></script>
@@ -20,7 +21,7 @@
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">AC</span>
         <span>AI Coding Platform</span>
-        <span class="tag">M1</span>
+        <span class="tag">LOCAL</span>
       </div>
       <div class="topbar-status">
         <span id="connection-status" class="status status-idle" aria-live="polite">Signed out</span>
@@ -74,9 +75,24 @@
             <p id="file-empty" class="empty-note">Select a project to browse its files.</p>
           </section>
 
+          <section class="sidebar-section task-sidebar">
+            <div class="section-heading">
+              <h2>Tasks</h2>
+              <span id="task-count" class="count">0</span>
+            </div>
+            <p id="task-list-hint" class="empty-note">Select a project to manage its tasks.</p>
+            <ul id="task-list" class="task-list"></ul>
+            <form id="task-create-form" class="task-create-form">
+              <label for="task-create-title">New task</label>
+              <input id="task-create-title" name="title" type="text" maxlength="256" placeholder="Task title" required>
+              <textarea id="task-create-request" name="request" rows="3" maxlength="32768" placeholder="What needs to be done?" required></textarea>
+              <button id="task-create-button" type="submit" class="secondary" disabled>Save task</button>
+            </form>
+          </section>
+
           <footer class="sidebar-foot">
             <button id="remove-project" type="button" class="danger" hidden>Remove project</button>
-            <p class="read-only-note">Local editor. No terminal, search, or agents.</p>
+            <p class="read-only-note">Task plans and notes only. Agent execution is disabled.</p>
           </footer>
         </aside>
 
@@ -93,8 +109,50 @@
             </div>
           </header>
           <div id="welcome-panel" class="welcome-panel">
-            <p>Select a registered project, then choose a text file to read.</p>
+            <p>Select a registered project, then choose a text file to read, or open a task to review its plan and history.</p>
           </div>
+          <section id="task-panel" class="task-panel" hidden aria-live="polite">
+            <div class="task-panel-toolbar">
+              <div>
+                <p class="task-eyebrow">Task workspace</p>
+                <h3 id="task-panel-title"></h3>
+              </div>
+              <button id="task-refresh-button" type="button" class="ghost">Refresh</button>
+            </div>
+            <div class="task-execution-note">
+              <strong>Planning and history only</strong>
+              <p>Saving a task does not start a coding agent. Provider execution remains disabled until process isolation, network boundaries, and credential handling are proven safe.</p>
+            </div>
+            <section class="task-detail-section">
+              <h4>Original request</h4>
+              <p id="task-panel-request" class="task-request"></p>
+            </section>
+            <div class="task-detail-grid">
+              <section class="task-detail-section">
+                <h4>Activity</h4>
+                <ol id="task-activity-list" class="task-record-list"></ol>
+              </section>
+              <section class="task-detail-section">
+                <h4>Context notes</h4>
+                <ol id="task-context-list" class="task-record-list"></ol>
+              </section>
+            </div>
+            <form id="task-note-form" class="task-note-form">
+              <label for="task-note-input">Add a progress note</label>
+              <textarea id="task-note-input" rows="3" maxlength="32000" placeholder="Record a decision, progress update, or next step." required></textarea>
+              <button id="task-note-button" type="submit" class="primary">Save note</button>
+            </form>
+            <div class="task-detail-grid">
+              <section class="task-detail-section">
+                <h4>Run history</h4>
+                <ul id="task-run-list" class="task-record-list"></ul>
+              </section>
+              <section class="task-detail-section">
+                <h4>Approval history</h4>
+                <ul id="task-approval-list" class="task-record-list"></ul>
+              </section>
+            </div>
+          </section>
           <div id="editor-host" class="editor-host" hidden></div>
           <pre id="file-content" class="file-content" hidden></pre>
           <p id="viewer-note" class="viewer-note" hidden></p>

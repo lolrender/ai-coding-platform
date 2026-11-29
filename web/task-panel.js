@@ -1,0 +1,331 @@
+import { ApiError } from "./api.js";
+
+const el = {
+  list: document.querySelector("#task-list"),
+  count: document.querySelector("#task-count"),
+  hint: document.querySelector("#task-list-hint"),
+  createForm: document.querySelector("#task-create-form"),
+  createTitle: document.querySelector("#task-create-title"),
+  createRequest: document.querySelector("#task-create-request"),
+  createButton: document.querySelector("#task-create-button"),
+  panel: document.querySelector("#task-panel"),
+  panelTitle: document.querySelector("#task-panel-title"),
+  request: document.querySelector("#task-panel-request"),
+  activity: document.querySelector("#task-activity-list"),
+  context: document.querySelector("#task-context-list"),
+  runs: document.querySelector("#task-run-list"),
+  approvals: document.querySelector("#task-approval-list"),
+  refreshButton: document.querySelector("#task-refresh-button"),
+  noteForm: document.querySelector("#task-note-form"),
+  noteInput: document.querySelector("#task-note-input"),
+  noteButton: document.querySelector("#task-note-button"),
+};
+
+let options;
+let project = null;
+let tasks = [];
+let selectedTaskId = null;
+let listVersion = 0;
+let detailVersion = 0;
+let refreshTimer = null;
+
+function setText(node, value) {
+  node.textContent = value === null || value === undefined ? "" : String(value);
+}
+
+function makeRecord(tag, className, value) {
+  const item = document.createElement(tag);
+  item.className = className;
+  setText(item, value);
+  return item;
+}
+
+function setBusy(button, busy) {
+  button.disabled = busy;
+  button.setAttribute("aria-busy", busy ? "true" : "false");
+}
+
+function setTaskHint(message, hidden) {
+  setText(el.hint, message);
+  el.hint.hidden = hidden;
+}
+
+function renderList() {
+  el.list.replaceChildren();
+  setText(el.count, String(tasks.length));
+  el.createButton.disabled = !project;
+  for (const task of tasks) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "task-list-button";
+    if (task.id === selectedTaskId) {
+      button.classList.add("active");
+      button.setAttribute("aria-current", "true");
+    }
+    const title = makeRecord("span", "task-list-title", task.title);
+    const status = makeRecord("span", "task-list-status", task.status.replaceAll("_", " "));
+    button.append(title, status);
+    button.addEventListener("click", () => {
+      void openTask(task.id);
+    });
+    item.append(button);
+    el.list.append(item);
+  }
+  if (!project) {
+    setTaskHint("Select a project to manage its tasks.", false);
+  } else if (!tasks.length) {
+    setTaskHint("No tasks yet. Save a task plan below.", false);
+  } else {
+    setTaskHint("", true);
+  }
+}
+
+function renderRecords(node, records, emptyMessage, build) {
+  node.replaceChildren();
+  if (!records.length) {
+    node.append(makeRecord("li", "task-record-empty", emptyMessage));
+    return;
+  }
+  for (const record of records) {
+    node.append(build(record));
+  }
+}
+
+function formatDate(value) {
+  if (!value) return "Time not recorded";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString();
+}
+
+function contextSummary(item) {
+  const content = item.content && typeof item.content === "object" ? item.content : {};
+  if (typeof content.text === "string") return content.text;
+  try {
+    return JSON.stringify(content);
+  } catch {
+    return "Context entry";
+  }
+}
+
+function renderActivity(events) {
+  renderRecords(el.activity, events.slice(-15).reverse(), "No activity has been recorded yet.", (event) => {
+    const item = document.createElement("li");
+    item.className = "task-record-item";
+    const title = makeRecord("strong", "task-record-heading", event.type.replaceAll(".", " "));
+    const date = makeRecord("time", "task-record-meta", formatDate(event.created_at));
+    item.append(title, date);
+    return item;
+  });
+}
+
+function renderContext(items) {
+  renderRecords(el.context, items.slice(-15).reverse(), "No notes yet.", (entry) => {
+    const item = document.createElement("li");
+    item.className = "task-record-item";
+    const title = makeRecord("strong", "task-record-heading", entry.kind.replaceAll("_", " "));
+    const date = makeRecord("time", "task-record-meta", formatDate(entry.created_at));
+    const content = makeRecord("p", "task-record-content", contextSummary(entry));
+    item.append(title, date, content);
+    return item;
+  });
+}
+
+function renderRuns(runs) {
+  renderRecords(el.runs, runs.slice(0, 15), "No run records. Saving a task does not start a run.", (run) => {
+    const item = document.createElement("li");
+    item.className = "task-record-item";
+    const title = makeRecord("strong", "task-record-heading", "Attempt " + run.attempt + " · " + run.status.replaceAll("_", " "));
+    const provider = run.provider_key ? "Provider: " + run.provider_key : "No provider attached";
+    const date = makeRecord("time", "task-record-meta", provider + " · " + formatDate(run.created_at));
+    item.append(title, date);
+    return item;
+  });
+}
+
+function renderApprovals(approvals) {
+  renderRecords(el.approvals, approvals, "No approval requests recorded.", (approval) => {
+    const item = document.createElement("li");
+    item.className = "task-record-item";
+    const decision = approval.decision || "pending";
+    const title = makeRecord("strong", "task-record-heading", approval.action_kind + " · " + decision);
+    const date = makeRecord("time", "task-record-meta", formatDate(approval.requested_at));
+    item.append(title, date);
+    return item;
+  });
+}
+
+async function loadDetail() {
+  const taskId = selectedTaskId;
+  const projectId = project && project.id;
+  if (!taskId || !projectId) return;
+  const version = ++detailVersion;
+  const base = "/api/tasks/" + taskId;
+  try {
+    const results = await Promise.all([
+      options.api("GET", base),
+      options.api("GET", base + "/context?limit=100"),
+      options.api("GET", base + "/events?limit=100"),
+      options.api("GET", base + "/runs"),
+    ]);
+    if (version !== detailVersion || selectedTaskId !== taskId || !project || project.id !== projectId) return;
+    const task = results[0].task;
+    const context = results[1].items || [];
+    const events = results[2].events || [];
+    const runs = results[3].runs || [];
+    const approvalPages = await Promise.all(runs.slice(0, 15).map((run) =>
+      options.api("GET", "/api/runs/" + run.id + "/approvals")
+    ));
+    if (version !== detailVersion || selectedTaskId !== taskId || !project || project.id !== projectId) return;
+    const approvals = approvalPages.flatMap((page) => page.approvals || []);
+    setText(el.panelTitle, task.title);
+    setText(el.request, task.original_request);
+    options.setViewerHeader(task.title, task.status.replaceAll("_", " "));
+    renderActivity(events);
+    renderContext(context);
+    renderRuns(runs);
+    renderApprovals(approvals);
+  } catch (error) {
+    if (version === detailVersion) options.showError(error);
+  }
+}
+
+export async function refresh() {
+  if (!project) {
+    tasks = [];
+    renderList();
+    return;
+  }
+  const version = ++listVersion;
+  const projectId = project.id;
+  try {
+    const data = await options.api("GET", "/api/projects/" + projectId + "/tasks?limit=50");
+    if (version !== listVersion || !project || project.id !== projectId) return;
+    tasks = data.tasks || [];
+    renderList();
+    if (selectedTaskId && tasks.some((task) => task.id === selectedTaskId)) {
+      await loadDetail();
+    } else if (selectedTaskId) {
+      selectedTaskId = null;
+      detailVersion += 1;
+      el.panel.hidden = true;
+      renderList();
+    }
+  } catch (error) {
+    options.showError(error);
+  }
+}
+
+async function openTask(taskId) {
+  if (!project) return;
+  if (selectedTaskId !== taskId || el.panel.hidden) {
+    if (!options.onActivate()) return;
+  }
+  selectedTaskId = taskId;
+  renderList();
+  el.panel.hidden = false;
+  await loadDetail();
+}
+
+function createIdempotencyKey() {
+  if (!globalThis.crypto || typeof globalThis.crypto.randomUUID !== "function") {
+    throw new ApiError(0, "secure_random_unavailable", "This browser cannot generate a secure task request key.");
+  }
+  return globalThis.crypto.randomUUID();
+}
+
+async function createTask(event) {
+  event.preventDefault();
+  if (!project) return;
+  const title = el.createTitle.value.trim();
+  const requestText = el.createRequest.value.trim();
+  if (!title || !requestText) return;
+  setBusy(el.createButton, true);
+  try {
+    const response = await options.api(
+      "POST",
+      "/api/projects/" + project.id + "/tasks",
+      { title, request: requestText },
+      { "Idempotency-Key": createIdempotencyKey() },
+    );
+    el.createForm.reset();
+    await refresh();
+    await openTask(response.task.id);
+  } catch (error) {
+    options.showError(error);
+  } finally {
+    setBusy(el.createButton, false);
+    el.createButton.disabled = !project;
+  }
+}
+
+async function addNote(event) {
+  event.preventDefault();
+  if (!selectedTaskId) return;
+  const note = el.noteInput.value.trim();
+  if (!note) return;
+  setBusy(el.noteButton, true);
+  try {
+    await options.api(
+      "POST",
+      "/api/tasks/" + selectedTaskId + "/context",
+      { kind: "progress", content: { text: note } },
+    );
+    el.noteForm.reset();
+    await loadDetail();
+  } catch (error) {
+    options.showError(error);
+  } finally {
+    setBusy(el.noteButton, false);
+  }
+}
+
+export function initTaskPanel(config) {
+  options = config;
+  el.createForm.addEventListener("submit", createTask);
+  el.noteForm.addEventListener("submit", addNote);
+  el.refreshButton.addEventListener("click", () => {
+    void refresh();
+  });
+  renderList();
+  return {
+    async setProject(nextProject) {
+      project = nextProject;
+      tasks = [];
+      selectedTaskId = null;
+      listVersion += 1;
+      detailVersion += 1;
+      el.panel.hidden = true;
+      el.noteForm.reset();
+      renderList();
+      if (project) await refresh();
+    },
+    closeView() {
+      selectedTaskId = null;
+      detailVersion += 1;
+      el.panel.hidden = true;
+      renderList();
+    },
+    reset() {
+      project = null;
+      tasks = [];
+      selectedTaskId = null;
+      listVersion += 1;
+      detailVersion += 1;
+      el.panel.hidden = true;
+      el.createForm.reset();
+      el.noteForm.reset();
+      renderList();
+    },
+    refresh,
+    handleEvent() {
+      if (!project) return;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        void refresh();
+      }, 180);
+    },
+  };
+}

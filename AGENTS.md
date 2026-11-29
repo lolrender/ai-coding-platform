@@ -27,8 +27,8 @@ A local-first AI-assisted coding platform. The current application provides a lo
 - Task/run persistence and provider-neutral agent contracts are present; the fake adapter is a test aid, not a real coding agent.
 - Workspace backend includes create, review, apply, recovery inspection/finalization, and discard operations.
 - `create_server()` wires `WorkspaceService`. The HTTP layer exposes the full per-run lifecycle: create, metadata, changes, review, apply, recovery inspection, finalize, and discard. Every mutation requires the validated local Origin, an authenticated session, and a valid CSRF token.
-- The frontend is still an M1-style local editor. Task/run and workspace workflows are not yet a complete user-facing agent experience.
-- Real provider execution is **NO-GO**. Network isolation, listener containment, credential isolation, process supervision/cancellation, and fail-closed resource controls have not been independently proven. Keep real provider execution disabled. Never fall back to unrestricted host networking or pass secrets to an agent.
+- The frontend includes project/file browsing and editing plus task creation, task context notes, activity history, run history, and read-only approval history. It does not create run records or launch agents from the UI.
+- Real provider execution is **NO-GO**. Network isolation, listener containment, credential isolation, process supervision/cancellation, and fail-closed resource controls have not been independently proven. Keep real provider execution disabled. Never fall back to unrestricted host networking or pass secrets to an agent. A task record or run record is not proof that an agent process is executing.
 
 ## Safety and implementation rules
 - Preserve existing work. Never use destructive resets, broad clean commands, force pushes, or overwrite user changes.

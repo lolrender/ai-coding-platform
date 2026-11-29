@@ -1,2 +1,38 @@
-# ai-coding-platform
-Local-first AI coding platform with secure project workspaces, task management, and provider-neutral agent architecture.
+# AI Coding Platform
+
+A local-first coding workspace built with Python 3.14+ and browser-native HTML, CSS, and JavaScript. The application has no Python package dependencies or frontend build step.
+
+## Current capabilities
+
+- Register local projects and browse their files.
+- Edit supported text files with the vendored CodeMirror editor and conflict-aware saving.
+- Inspect Git status, history, and diffs through bounded read-only operations.
+- Create task records, save progress/context notes, and review persisted activity, run records, and approval history.
+- Create isolated per-run workspaces, inspect changes, review them, apply selected changes, and inspect/finalize recovery data through the authenticated HTTP API.
+
+## Run locally
+
+From the repository root:
+
+```sh
+python3 -m ai_platform
+```
+
+The server binds to loopback by default. Use the one-time startup token printed in the terminal to unlock the browser session. Keep the server local; do not expose it to a network.
+
+## Important execution boundary
+
+The task UI currently manages plans, notes, and persisted history only. Saving a task does not launch an AI coding agent, and the UI does not create a run record as a substitute for execution. Real provider execution remains disabled until process isolation, listener/network containment, credential handling, cancellation, and resource limits pass their security gates.
+
+The workspace API is a backend capability. Changes are not written to a project merely because a task or workspace exists: the explicit review/apply flow is required, and recovery data must be handled before discard.
+
+## Tests
+
+The project uses the Python standard-library unittest runner:
+
+```sh
+python3 -m compileall -q ai_platform tests
+python3 -m unittest discover -s tests -v
+```
+
+GitHub Actions runs the suite on Python 3.14. Its hosted Linux runner enables user namespaces inside the disposable CI VM because the Git process-supervision tests require them; the application itself continues to fail closed when those primitives are unavailable.
