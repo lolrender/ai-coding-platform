@@ -48,7 +48,7 @@ This is a hard M3 gate:
 
 ## Terms and data handling
 
-OpenCode's hosted-service terms distinguish OpenCode services from third-party models. When a third-party model is used, the model provider's own terms and data-retention policies govern the prompts and outputs sent to that provider. This repository does not claim that a provider account, subscription, or OAuth flow is approved for automated use. Before a live smoke test, record the selected provider, authentication mode, applicable provider terms, and data-handling constraints. Do not copy credentials into the platform database or task/event logs.
+OpenCode's Terms of Use (effective 2026-11-25) cover its website, inference product, and hosted software; the terms state that open-source software users run themselves is governed by its own license. The terms also state that third-party model providers' retention policies apply to content sent to those models. For this local-server integration, do not assume OpenCode hosted-service terms grant rights to use any separate model provider. This repository does not claim that a provider account, subscription, or OAuth flow is approved for automated use. Before a live smoke test, record the selected provider, authentication mode, applicable provider terms, eligibility requirements, and data-handling constraints. If a provider requires a minimum age or guardian consent, those requirements must be met; do not bypass them. Do not copy credentials into the platform database or task/event logs.
 
 ## Go / no-go
 
