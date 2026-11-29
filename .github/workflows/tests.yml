@@ -28,6 +28,17 @@ jobs:
         with:
           python-version: "3.14"
 
+      # The Git safety supervisor requires user and PID namespaces. Ubuntu's
+      # default AppArmor policy can block unprivileged user namespaces on
+      # hosted runners. This only adjusts the disposable CI VM; runtime policy
+      # in the application remains fail-closed and unchanged.
+      - name: Enable user namespaces for isolation tests
+        run: |
+          if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          python -c 'import os; os.unshare(os.CLONE_NEWUSER)'
+
       - name: Compile application and tests
         run: python -m compileall -q ai_platform tests
 
