@@ -267,6 +267,13 @@ class OpenCodeHTTPClient:
     def mcp_status(self) -> dict[str, object]:
         return self._object(self._json("GET", "/mcp"), "MCP status")
 
+    def verify_mcp_connected(self, server_name: str) -> None:
+        if not isinstance(server_name, str) or not server_name or len(server_name) > 128:
+            raise ValueError("OpenCode MCP server name is invalid.")
+        status = self.mcp_status().get(server_name)
+        if not isinstance(status, dict) or status.get("status") != "connected":
+            raise OpenCodeProtocolError("Required OpenCode MCP server is not connected.")
+
     def session_status(self) -> dict[str, object]:
         return self._object(self._json("GET", "/session/status"), "session status")
 
