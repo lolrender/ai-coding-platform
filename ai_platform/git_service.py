@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import array
+import fcntl
 import json
 import os
 import select
@@ -710,6 +711,7 @@ def _git_inner_main(
     ready_w: int,
     go_r: int,
     result_w: int,
+    stdin_fd: int,
 ) -> None:
     try:
         if not _set_parent_death_signal(signal.SIGKILL):
@@ -754,7 +756,7 @@ def _git_inner_main(
             spawned = subprocess.Popen(
                 cmd,
                 cwd=cwd,
-                stdin=subprocess.DEVNULL,
+                stdin=stdin_fd if stdin_fd >= 0 else subprocess.DEVNULL,
                 stdout=None,
                 stderr=None,
                 close_fds=True,
@@ -769,7 +771,7 @@ def _git_inner_main(
             return
         _write_json_fd(result_w, {"returncode": returncode})
     finally:
-        for fd in (lifeline_r, ready_w, go_r, result_w):
+        for fd in (lifeline_r, ready_w, go_r, result_w, stdin_fd):
             if fd >= 0:
                 _close_fd(fd)
 
@@ -784,6 +786,7 @@ def _git_supervisor_main() -> None:
     ready_r = -1
     go_w = -1
     result_r = -1
+    stdin_fd = -1
     outcome = "supervisor_failed"
     returncode: int | None = None
     reason: str | None = None
@@ -794,6 +797,9 @@ def _git_supervisor_main() -> None:
         status_fd = int(payload["status_fd"])
         control_fd = int(payload["control_fd"])
         app_pid = int(payload["app_pid"])
+        stdin_fd = int(payload.get("stdin_fd", -1))
+        if stdin_fd < -1:
+            raise _SupervisionError("invalid_stdin_descriptor")
         cmd = [str(arg) for arg in payload["cmd"]]
         cwd = str(payload["cwd"])
         timeout = float(payload["timeout"])
@@ -865,9 +871,11 @@ def _git_supervisor_main() -> None:
         if inner_pid == 0:
             for fd in (status_fd, control_fd, lifeline_w, ready_r, go_w, result_r):
                 _close_fd(fd)
-            _git_inner_main(cmd, cwd, uid, gid, lifeline_r, ready_w, go_r, result_w)
+            _git_inner_main(cmd, cwd, uid, gid, lifeline_r, ready_w, go_r, result_w, stdin_fd)
             os._exit(127)
 
+        _close_fd(stdin_fd)
+        stdin_fd = -1
         _close_fd(lifeline_r)
         lifeline_r = -1
         _close_fd(ready_w)
@@ -1003,7 +1011,7 @@ def _git_supervisor_main() -> None:
             if not cleaned:
                 outcome = "cleanup_failed"
                 cleanup_ok = False
-        for fd in (lifeline_w, ready_r, go_w, result_r, inner_pidfd):
+        for fd in (lifeline_w, ready_r, go_w, result_r, inner_pidfd, stdin_fd):
             if fd >= 0:
                 _close_fd(fd)
         if control is not None:
@@ -1056,6 +1064,7 @@ def _run_supervised_command(
     env: dict[str, str],
     timeout: float,
     max_bytes: int,
+    stdin_fd: int | None = None,
 ) -> _SupervisionResult:
     status_r = -1
     status_w = -1
@@ -1089,6 +1098,7 @@ def _run_supervised_command(
                 "status_fd": status_w,
                 "control_fd": control_child.fileno(),
                 "app_pid": os.getpid(),
+                "stdin_fd": stdin_fd if stdin_fd is not None else -1,
             }
         )
         supervisor_cmd = [sys.executable, "-c", _SUPERVISOR_BOOTSTRAP, payload]
@@ -1100,7 +1110,11 @@ def _run_supervised_command(
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                pass_fds=(status_w, control_child.fileno()),
+                pass_fds=(
+                    (status_w, control_child.fileno(), stdin_fd)
+                    if stdin_fd is not None
+                    else (status_w, control_child.fileno())
+                ),
                 start_new_session=True,
             )
         except Exception as exc:
@@ -1588,6 +1602,42 @@ class GitSafetyGate:
 GATE = GitSafetyGate()
 
 
+def _git_input_signature(fd: int, max_bytes: int) -> tuple[int, ...]:
+    # Standard streams are replaced by the supervisor's own control streams.
+    if isinstance(fd, bool) or not isinstance(fd, int) or fd < 3:
+        raise AppError(400, "invalid_git_input", "The Git input descriptor is invalid.")
+    try:
+        info = os.fstat(fd)
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        offset = os.lseek(fd, 0, os.SEEK_CUR)
+        os.pread(fd, 0, 0)
+    except OSError as exc:
+        raise AppError(400, "invalid_git_input", "The Git input descriptor is not readable.") from exc
+    access_mode = flags & os.O_ACCMODE
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or (hasattr(os, "O_PATH") and flags & os.O_PATH)
+        or access_mode not in (os.O_RDONLY, os.O_RDWR)
+        or info.st_uid != os.geteuid()
+        or info.st_nlink > 1
+        or info.st_mode & 0o077
+        or offset != 0
+    ):
+        raise AppError(400, "invalid_git_input", "Git input must be an owned, private regular file positioned at the beginning.")
+    if info.st_size > max_bytes:
+        raise AppError(413, "git_input_too_large", "Git input exceeds the configured size limit.")
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_uid,
+        info.st_mode,
+        info.st_nlink,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
 @dataclass
 class GitResult:
     stdout: bytes
@@ -1639,7 +1689,20 @@ class GitRunner:
             directory_chain=self.directory_chain_identity,
         )
 
-    def run(self, cwd: Path, args: list[str], timeout: float | None = None, max_bytes: int | None = None) -> GitResult:
+    def run(
+        self,
+        cwd: Path,
+        args: list[str],
+        timeout: float | None = None,
+        max_bytes: int | None = None,
+        *,
+        stdin_fd: int | None = None,
+    ) -> GitResult:
+        input_signature = (
+            _git_input_signature(stdin_fd, self.config.max_git_input_bytes)
+            if stdin_fd is not None
+            else None
+        )
         if not GATE.is_verified():
             if not GATE.verify(self.config, runner=self):
                 raise AppError(503, "git_unavailable", "Git is unavailable.")
@@ -1658,12 +1721,21 @@ class GitRunner:
         cmd = [self.git] + GIT_GLOBAL_FLAGS + GIT_SAFETY_C + args
         env = _build_env(self.config, path=self.path_env)
         try:
-            result = _run_supervised_command(cmd, cwd, env, timeout, max_bytes)
-        except _SupervisionError as exc:
-            raise AppError(503, "git_unavailable", "Git invocation failed.") from exc
-        except Exception as exc:
-            raise AppError(503, "git_unavailable", "Git invocation failed.") from exc
-
+            try:
+                result = _run_supervised_command(cmd, cwd, env, timeout, max_bytes, stdin_fd=stdin_fd)
+            except _SupervisionError as exc:
+                raise AppError(503, "git_unavailable", "Git invocation failed.") from exc
+            except Exception as exc:
+                raise AppError(503, "git_unavailable", "Git invocation failed.") from exc
+        finally:
+            if stdin_fd is not None and input_signature is not None:
+                try:
+                    os.lseek(stdin_fd, 0, os.SEEK_SET)
+                    after_signature = _git_input_signature(stdin_fd, self.config.max_git_input_bytes)
+                except (OSError, AppError) as exc:
+                    raise AppError(409, "git_input_changed", "Git input changed while the command was running.") from exc
+                if after_signature != input_signature:
+                    raise AppError(409, "git_input_changed", "Git input changed while the command was running.")
         if not result.cleanup_ok:
             GATE.fail("process_reaping_failed")
             raise AppError(503, "git_unavailable", "Git process cleanup failed.")

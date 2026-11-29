@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pwd
@@ -251,6 +252,162 @@ class TestGitEnvironmentIsolation(BaseGitTest):
         ]
         for k in forbidden_keys:
             self.assertNotIn(k, env)
+
+
+class TestGitRunnerStdin(BaseGitTest):
+    def test_hash_object_consumes_supervised_stdin_as_raw_bytes(self):
+        runner = git_service.GitRunner(self.cfg)
+        payload = b"\x00raw\xffbytes\r\nwith\nnewlines"
+        with isolated_env():
+            with TempGitRepo() as repo:
+                repo.init()
+                with tempfile.TemporaryFile() as source:
+                    source.write(payload)
+                    source.flush()
+                    source.seek(0)
+                    result = runner.run(
+                        repo.project,
+                        ["hash-object", "-w", "--stdin", "--no-filters"],
+                        stdin_fd=source.fileno(),
+                    )
+                self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+                object_id = result.stdout.strip().decode("ascii")
+                expected = hashlib.sha1(
+                    b"blob " + str(len(payload)).encode("ascii") + b"\x00" + payload
+                ).hexdigest()
+                self.assertEqual(object_id, expected)
+                readback = runner.run(repo.project, ["cat-file", "blob", object_id])
+                self.assertEqual(readback.returncode, 0)
+                self.assertEqual(readback.stdout, payload)
+
+    def test_hash_object_stdin_does_not_run_configured_clean_filter(self):
+        runner = git_service.GitRunner(self.cfg)
+        with isolated_env() as env:
+            with TempGitRepo() as repo:
+                repo.init()
+                marker = Path(env["HOME"]) / "clean-filter-marker"
+                script = Path(env["HOME"]) / "clean-filter.sh"
+                script.write_text(
+                    "#!/bin/sh\ntouch " + str(marker) + "\ncat\n",
+                    encoding="utf-8",
+                )
+                os.chmod(script, 0o700)
+                subprocess.check_call(
+                    ["git", "-C", str(repo.project), "config", "filter.bad.clean", str(script)],
+                    env=os.environ,
+                )
+                (repo.project / ".gitattributes").write_text("*.bin filter=bad\n", encoding="utf-8")
+                payload = b"unfiltered\x00payload"
+                positive = subprocess.run(
+                    [
+                        "git", "-C", str(repo.project),
+                        "hash-object", "--stdin", "--path=payload.bin",
+                    ],
+                    input=payload,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=os.environ,
+                    check=True,
+                )
+                self.assertTrue(marker.exists(), "positive control must execute the configured clean filter")
+                marker.unlink()
+                with tempfile.TemporaryFile() as source:
+                    source.write(payload)
+                    source.flush()
+                    source.seek(0)
+                    result = runner.run(
+                        repo.project,
+                        ["hash-object", "-w", "--stdin", "--no-filters"],
+                        stdin_fd=source.fileno(),
+                    )
+                self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+                self.assertFalse(marker.exists(), "supervised raw object creation must bypass clean filters")
+                object_id = result.stdout.strip().decode("ascii")
+                readback = runner.run(repo.project, ["cat-file", "blob", object_id])
+                self.assertEqual(readback.stdout, payload)
+
+    def test_stdin_rejects_path_only_descriptors(self):
+        path_flag = getattr(os, "O_PATH", None)
+        if path_flag is None:
+            self.skipTest("O_PATH is Linux-specific")
+        file_path = Path(self.temp_dir) / "path-only-input"
+        file_path.write_bytes(b"payload")
+        fd = os.open(file_path, path_flag)
+        try:
+            with self.assertRaises(AppError) as ctx:
+                git_service.GitRunner(self.cfg).run(
+                    Path(self.temp_dir),
+                    ["hash-object", "--stdin"],
+                    stdin_fd=fd,
+                )
+            self.assertEqual(ctx.exception.code, "invalid_git_input")
+        finally:
+            os.close(fd)
+
+    def test_stdin_rejects_pipe_descriptors(self):
+        runner = git_service.GitRunner(self.cfg)
+        read_fd, write_fd = os.pipe()
+        try:
+            with self.assertRaises(AppError) as ctx:
+                runner.run(Path(self.temp_dir), ["hash-object", "--stdin"], stdin_fd=read_fd)
+            self.assertEqual(ctx.exception.code, "invalid_git_input")
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
+    def test_stdin_rejects_nonzero_offset(self):
+        runner = git_service.GitRunner(self.cfg)
+        with tempfile.TemporaryFile() as source:
+            source.write(b"payload")
+            source.flush()
+            with self.assertRaises(AppError) as ctx:
+                runner.run(Path(self.temp_dir), ["hash-object", "--stdin"], stdin_fd=source.fileno())
+        self.assertEqual(ctx.exception.code, "invalid_git_input")
+
+    def test_stdin_detects_mutation_while_git_is_running(self):
+        runner = git_service.GitRunner(self.cfg)
+        git_service.GATE._set_verified_for_testing(runner)
+        with tempfile.TemporaryFile() as source:
+            source.write(b"original")
+            source.flush()
+            source.seek(0)
+
+            def mutate_input(*args, **kwargs):
+                source.seek(0, os.SEEK_END)
+                source.write(b"-changed")
+                source.flush()
+                return git_service._SupervisionResult(
+                    stdout=b"",
+                    stderr=b"",
+                    returncode=0,
+                    truncated=False,
+                    timed_out=False,
+                    cleanup_ok=True,
+                    reason=None,
+                )
+
+            with patch("ai_platform.git_service._run_supervised_command", side_effect=mutate_input):
+                with self.assertRaises(AppError) as ctx:
+                    runner.run(
+                        Path(self.temp_dir),
+                        ["hash-object", "--stdin"],
+                        stdin_fd=source.fileno(),
+                    )
+            self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(ctx.exception.code, "git_input_changed")
+            self.assertEqual(os.lseek(source.fileno(), 0, os.SEEK_CUR), 0)
+
+    def test_stdin_enforces_input_size_limit(self):
+        small_config = replace(self.cfg, max_git_input_bytes=2)
+        runner = git_service.GitRunner(small_config)
+        with tempfile.TemporaryFile() as source:
+            source.write(b"too large")
+            source.flush()
+            source.seek(0)
+            with self.assertRaises(AppError) as ctx:
+                runner.run(Path(self.temp_dir), ["hash-object", "--stdin"], stdin_fd=source.fileno())
+        self.assertEqual(ctx.exception.status, 413)
+        self.assertEqual(ctx.exception.code, "git_input_too_large")
 
 
 class TestGitConfigScanStrict(BaseGitTest):
