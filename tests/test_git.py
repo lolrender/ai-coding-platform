@@ -254,7 +254,7 @@ class TestGitEnvironmentIsolation(BaseGitTest):
             self.assertNotIn(k, env)
 
 
-
+class TestGitRunnerSyntheticIdentity(BaseGitTest):
     def test_commit_tree_uses_fixed_synthetic_identity_and_timestamp(self):
         runner = git_service.GitRunner(self.cfg)
         with isolated_env():
@@ -283,6 +283,7 @@ class TestGitEnvironmentIsolation(BaseGitTest):
                 with self.assertRaises(AppError) as ctx:
                     runner.run(Path(self.temp_dir), ["version"], commit_timestamp=timestamp)
                 self.assertEqual(ctx.exception.code, "invalid_git_timestamp")
+
 
 class TestGitRunnerStdin(BaseGitTest):
     def test_hash_object_consumes_supervised_stdin_as_raw_bytes(self):
@@ -423,6 +424,55 @@ class TestGitRunnerStdin(BaseGitTest):
                         ["hash-object", "--stdin"],
                         stdin_fd=source.fileno(),
                     )
+            self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(ctx.exception.code, "git_input_changed")
+            self.assertEqual(os.lseek(source.fileno(), 0, os.SEEK_CUR), 0)
+
+    def test_stdin_revalidates_unchanged_input_after_supervisor_failure(self):
+        runner = git_service.GitRunner(self.cfg)
+        git_service.GATE._set_verified_for_testing(runner)
+        with tempfile.TemporaryFile() as source:
+            source.write(b"stable")
+            source.flush()
+            source.seek(0)
+
+            def fail_without_mutation(*args, **kwargs):
+                raise git_service._SupervisionError("synthetic_failure")
+
+            with patch("ai_platform.git_service._run_supervised_command", side_effect=fail_without_mutation):
+                with self.assertRaises(AppError) as ctx:
+                    runner.run(
+                        Path(self.temp_dir),
+                        ["hash-object", "--stdin", "--no-filters"],
+                        stdin_fd=source.fileno(),
+                    )
+
+            self.assertEqual(ctx.exception.status, 503)
+            self.assertEqual(ctx.exception.code, "git_unavailable")
+            self.assertEqual(os.lseek(source.fileno(), 0, os.SEEK_CUR), 0)
+
+    def test_stdin_mutation_is_reported_when_supervisor_fails(self):
+        runner = git_service.GitRunner(self.cfg)
+        git_service.GATE._set_verified_for_testing(runner)
+        with tempfile.TemporaryFile() as source:
+            source.write(b"original")
+            source.flush()
+            source.seek(0)
+
+            def mutate_and_fail(*args, **kwargs):
+                source.seek(0, os.SEEK_END)
+                source.write(b"-changed")
+                source.flush()
+                raise git_service._SupervisionError("synthetic_failure")
+
+            with patch("ai_platform.git_service._run_supervised_command", side_effect=mutate_and_fail):
+                with self.assertRaises(AppError) as ctx:
+                    runner.run(
+                        Path(self.temp_dir),
+                        ["hash-object", "--stdin", "--no-filters"],
+                        stdin_fd=source.fileno(),
+                    )
+
             self.assertEqual(ctx.exception.status, 409)
             self.assertEqual(ctx.exception.code, "git_input_changed")
             self.assertEqual(os.lseek(source.fileno(), 0, os.SEEK_CUR), 0)
@@ -571,6 +621,97 @@ class TestGitRequiredFlags(BaseGitTest):
             self.assertIn("--no-color", cmd)
 
 
+class TestGitStatusParser(BaseGitTest):
+    def test_porcelain_v2_preserves_paths_statuses_renames_and_branch_counts(self):
+        output = b"".join((
+            b"# branch.oid 0123456789abcdef0123456789abcdef01234567\x00",
+            b"# branch.head main\x00",
+            b"# branch.upstream origin/main\x00",
+            b"# branch.ab +2 -3\x00",
+            b"1 .M N... 100644 100644 100644 aaaa bbbb modified file.txt\x00",
+            b"? untracked file.txt\x00",
+            b"2 R. N... 100644 100644 100644 aaaa bbbb R100 renamed file.txt\x00",
+            b"old name.txt\x00",
+            b"u UU N... 100644 100644 100644 100644 aaaa bbbb cccc conflict file.txt\x00",
+        ))
+
+        parsed = git_service._parse_status_porcelain_v2(output)
+
+        self.assertEqual(parsed["branch"], "main")
+        self.assertEqual(parsed["head"], "0123456789abcdef0123456789abcdef01234567")
+        self.assertEqual(parsed["upstream"], "origin/main")
+        self.assertEqual((parsed["ahead"], parsed["behind"]), (2, 3))
+        self.assertFalse(parsed["detached"])
+        self.assertEqual(parsed["unsupported_path_count"], 0)
+        self.assertEqual(
+            parsed["entries"],
+            [
+                {
+                    "path": "modified file.txt",
+                    "orig_path": None,
+                    "index_status": ".",
+                    "worktree_status": "M",
+                    "untracked": False,
+                    "unmerged": False,
+                    "submodule": False,
+                },
+                {
+                    "path": "untracked file.txt",
+                    "orig_path": None,
+                    "index_status": "?",
+                    "worktree_status": "?",
+                    "untracked": True,
+                    "unmerged": False,
+                    "submodule": False,
+                },
+                {
+                    "path": "renamed file.txt",
+                    "orig_path": "old name.txt",
+                    "index_status": "R",
+                    "worktree_status": ".",
+                    "untracked": False,
+                    "unmerged": False,
+                    "submodule": False,
+                },
+                {
+                    "path": "conflict file.txt",
+                    "orig_path": None,
+                    "index_status": "U",
+                    "worktree_status": "U",
+                    "untracked": False,
+                    "unmerged": True,
+                    "submodule": False,
+                },
+            ],
+        )
+
+    def test_porcelain_v2_reports_undecodable_paths_as_unsupported(self):
+        parsed = git_service._parse_status_porcelain_v2(
+            b"? invalid\xffname\x00? valid name.txt\x00"
+        )
+        self.assertEqual(parsed["unsupported_path_count"], 1)
+        self.assertEqual(len(parsed["entries"]), 1)
+        self.assertEqual(parsed["entries"][0]["path"], "valid name.txt")
+
+    def test_porcelain_v2_ignores_unknown_optional_headers(self):
+        parsed = git_service._parse_status_porcelain_v2(
+            b"# branch.head main\x00"
+            b"# stash 2\x00"
+            b"? file.txt\x00"
+        )
+        self.assertEqual(parsed["unsupported_path_count"], 0)
+        self.assertEqual([entry["path"] for entry in parsed["entries"]], ["file.txt"])
+
+    def test_porcelain_v2_recognizes_detached_head_and_submodule_state(self):
+        parsed = git_service._parse_status_porcelain_v2(
+            b"# branch.head (detached)\x00"
+            b"1 .M S.. 160000 160000 160000 aaaa bbbb module\x00"
+        )
+        self.assertTrue(parsed["detached"])
+        self.assertEqual(parsed["entries"][0]["path"], "module")
+        self.assertTrue(parsed["entries"][0]["submodule"])
+
+
 class TestGitBasic(BaseGitTest):
     def test_git_not_installed_path(self):
         runner = git_service.GitRunner(self.cfg)
@@ -602,6 +743,21 @@ class TestGitBasic(BaseGitTest):
                 self.assertEqual(res.get("mode"), "worktree")
 
 
+    def test_status_preserves_git_timeout_error_code(self):
+        runner = git_service.GitRunner(self.cfg)
+        timeout_error = AppError(500, "git_timeout", "Synthetic timeout.")
+
+        with patch(
+            "ai_platform.git_service.classify_repo",
+            return_value={"available": True, "unborn": False},
+        ), patch.object(runner, "run", side_effect=timeout_error):
+            with self.assertRaises(AppError) as caught:
+                git_service.get_status(runner, Path(self.temp_dir), self.cfg)
+
+        self.assertEqual(caught.exception.status, 500)
+        self.assertEqual(caught.exception.code, "git_timeout")
+
+
 class TestGitHttpIntegration(BaseGitTest):
     def _register(self, harness: ServerHarness, repo: TempGitRepo) -> str:
         harness.login()
@@ -621,6 +777,13 @@ class TestGitHttpIntegration(BaseGitTest):
                 status_payload = status.json()
                 self.assertTrue(status_payload["available"])
                 self.assertIsInstance(status_payload["entries"], list)
+                (repo.project / "untracked file.txt").write_text("new\n")
+                status = harness.request("GET", f"/api/projects/{project_id}/git/status")
+                self.assertEqual(status.status, 200)
+                entries = {entry["path"]: entry for entry in status.json()["entries"]}
+                self.assertEqual(entries["a.txt"]["index_status"], ".")
+                self.assertEqual(entries["a.txt"]["worktree_status"], "M")
+                self.assertTrue(entries["untracked file.txt"]["untracked"])
 
                 log = harness.request("GET", f"/api/projects/{project_id}/git/log?limit=5")
                 self.assertEqual(log.status, 200)
