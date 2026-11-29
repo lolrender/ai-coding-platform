@@ -14,6 +14,21 @@ _ALLOWED_RUNTIME_DIRS = ("home", "config", "data", "state", "tmp")
 _SANDBOX_RUNTIME_ROOT = "/run/ai-platform"
 
 
+def resolve_systemd_run(value: str | os.PathLike[str] | None = None) -> Path:
+    """Resolve systemd-run; hard cgroup limits are mandatory for runtime launch."""
+    candidate = Path(value) if value is not None else Path(shutil.which("systemd-run") or "")
+    if not candidate.is_absolute():
+        raise SandboxUnavailable("systemd-run is unavailable; hard resource limits cannot be enforced.")
+    try:
+        resolved = candidate.resolve(strict=True)
+        info = resolved.stat()
+    except (OSError, RuntimeError) as exc:
+        raise SandboxUnavailable("systemd-run is unavailable; hard resource limits cannot be enforced.") from exc
+    if not stat.S_ISREG(info.st_mode) or not os.access(resolved, os.X_OK):
+        raise SandboxUnavailable("systemd-run must be a regular executable file.")
+    return resolved
+
+
 def resolve_bwrap(value: str | os.PathLike[str] | None = None) -> Path:
     """Resolve a trusted bubblewrap executable or fail closed."""
     candidate = Path(value) if value is not None else Path(shutil.which("bwrap") or "")
@@ -50,13 +65,19 @@ def build_filesystem_sandbox_command(
     arguments: list[str],
     workspace: str | os.PathLike[str],
     runtime_root: str | os.PathLike[str],
+    network_isolated: bool = False,
+    bridge_script: str | os.PathLike[str] | None = None,
+    python_executable: str | os.PathLike[str] | None = None,
+    python_prefix: str | os.PathLike[str] | None = None,
+    api_socket_path: str | os.PathLike[str] | None = None,
+    internal_port: int | None = None,
 ) -> list[str]:
     """Build a fail-closed, filesystem-confined Linux command.
 
     The sandbox exposes the host /usr tree read-only, a small read-only set of
     system configuration files, the selected writable workspace, and private
-    ephemeral runtime directories. It deliberately does not isolate networking
-    in this increment; network policy is a separate gate.
+    ephemeral runtime directories. When requested, it also creates a network
+    namespace with loopback-only access and launches a Unix-socket API bridge.
     """
     bwrap_path = resolve_bwrap(bwrap)
     workspace_path = _directory(workspace, "workspace")
@@ -99,6 +120,12 @@ def build_filesystem_sandbox_command(
         if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
             raise SandboxUnavailable("Private runtime directories must be real directories.")
 
+    if network_isolated and (
+        bridge_script is None or python_executable is None or python_prefix is None
+        or api_socket_path is None or isinstance(internal_port, bool)
+        or not isinstance(internal_port, int) or not 1 <= internal_port <= 65535
+    ):
+        raise SandboxUnavailable("Network isolation requires a private API bridge and interpreter.")
     command = [
         str(bwrap_path),
         "--die-with-parent",
@@ -108,6 +135,7 @@ def build_filesystem_sandbox_command(
         "--unshare-uts",
         "--unshare-user",
         "--disable-userns",
+        *(["--unshare-net"] if network_isolated else []),
         "--ro-bind", "/usr", "/usr",
         "--symlink", "usr/bin", "/bin",
         "--symlink", "usr/lib", "/lib",
@@ -140,21 +168,61 @@ def build_filesystem_sandbox_command(
         command.extend([
             "--dir", "/opt",
             "--dir", "/opt/ai-platform",
-            "--ro-bind", str(binary_path), "/opt/ai-platform/opencode",
+            "--dir", "/opt/ai-platform/engine",
+            "--ro-bind", str(binary_path), "/opt/ai-platform/engine/opencode",
         ])
-        sandbox_executable = "/opt/ai-platform/opencode"
+        sandbox_executable = "/opt/ai-platform/engine/opencode"
 
-    command.extend(["--", sandbox_executable, *arguments])
+    if network_isolated:
+        bridge_path = Path(bridge_script)  # type: ignore[arg-type]
+        python_path = Path(python_executable)  # type: ignore[arg-type]
+        prefix_path = Path(python_prefix)  # type: ignore[arg-type]
+        socket_path = Path(api_socket_path)  # type: ignore[arg-type]
+        for path, label in ((bridge_path, "bridge script"), (python_path, "Python interpreter")):
+            if not path.is_absolute() or path.is_symlink():
+                raise SandboxUnavailable(f"The {label} path must be absolute and must not be a symlink.")
+            try:
+                resolved_path = path.resolve(strict=True)
+                info = resolved_path.stat()
+            except (OSError, RuntimeError) as exc:
+                raise SandboxUnavailable(f"The {label} is unavailable.") from exc
+            if not stat.S_ISREG(info.st_mode):
+                raise SandboxUnavailable(f"The {label} must be a regular file.")
+        try:
+            bridge_path = bridge_path.resolve(strict=True)
+            python_path = python_path.resolve(strict=True)
+            prefix_path = prefix_path.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise SandboxUnavailable("The bridge interpreter layout is unavailable.") from exc
+        if not prefix_path.is_dir() or not python_path.is_relative_to(prefix_path):
+            raise SandboxUnavailable("The Python interpreter must be contained in its prefix directory.")
+        if socket_path != runtime_path / "opencode.sock":
+            raise SandboxUnavailable("The API socket must be inside the private runtime directory.")
+        command.extend([
+            "--dir", "/opt",
+            "--dir", "/opt/ai-platform",
+            "--ro-bind", str(bridge_path), "/opt/ai-platform/bridge.py",
+        ])
+        if prefix_path.is_relative_to(Path("/usr")):
+            sandbox_python = str(python_path)
+        else:
+            command.extend(["--ro-bind", str(prefix_path), "/opt/ai-platform/python-runtime"])
+            sandbox_python = str(
+                Path("/opt/ai-platform/python-runtime") / python_path.relative_to(prefix_path)
+            )
+        command.extend([
+            "--", sandbox_python, "-I", "-S", "/opt/ai-platform/bridge.py",
+            "--socket", "/run/ai-platform/opencode.sock",
+            "--port", str(internal_port),
+            "--", sandbox_executable, *arguments,
+        ])
+    else:
+        command.extend(["--", sandbox_executable, *arguments])
     return command
 
 
-def build_sandbox_environment(*, username: str, password: str) -> dict[str, str]:
-    """Return the complete child environment without exposing secrets in argv."""
-    if (
-        not isinstance(username, str) or not username or "\x00" in username
-        or not isinstance(password, str) or not password or "\x00" in password
-    ):
-        raise SandboxUnavailable("OpenCode sandbox credentials are invalid.")
+def build_sandbox_environment() -> dict[str, str]:
+    """Return a minimal environment containing no provider or server credentials."""
     return {
         "PATH": "/usr/bin:/bin",
         "HOME": f"{_SANDBOX_RUNTIME_ROOT}/home",
@@ -164,6 +232,4 @@ def build_sandbox_environment(*, username: str, password: str) -> dict[str, str]
         "TMPDIR": f"{_SANDBOX_RUNTIME_ROOT}/tmp",
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
-        "OPENCODE_SERVER_USERNAME": username,
-        "OPENCODE_SERVER_PASSWORD": password,
     }
