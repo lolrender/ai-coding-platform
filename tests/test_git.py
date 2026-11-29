@@ -601,7 +601,7 @@ class TestGitStatusParser(BaseGitTest):
             b"? untracked file.txt\x00",
             b"2 R. N... 100644 100644 100644 aaaa bbbb R100 renamed file.txt\x00",
             b"old name.txt\x00",
-            b"u UU N... 100644 100644 100644 100644 aaaa bbbb conflict file.txt\x00",
+            b"u UU N... 100644 100644 100644 100644 aaaa bbbb cccc conflict file.txt\x00",
         ))
 
         parsed = git_service._parse_status_porcelain_v2(output)
@@ -665,7 +665,7 @@ class TestGitStatusParser(BaseGitTest):
     def test_porcelain_v2_recognizes_detached_head_and_submodule_state(self):
         parsed = git_service._parse_status_porcelain_v2(
             b"# branch.head (detached)\x00"
-            b"1 .M S.. 160000 160000 160000 aaaa bbbb module\\x00"
+            b"1 .M S.. 160000 160000 160000 aaaa bbbb module\x00"
         )
         self.assertTrue(parsed["detached"])
         self.assertEqual(parsed["entries"][0]["path"], "module")
