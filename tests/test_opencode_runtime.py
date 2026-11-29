@@ -42,14 +42,14 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         self.executable.chmod(self.executable.stat().st_mode | stat.S_IXUSR)
         self.fake_bwrap = self.root / "fake-bwrap"
         self.fake_bwrap.write_text(
-            f"#!{sys.executable}\\n"
-            "import os, sys\\n"
-            "args = sys.argv[1:]\\n"
-            "target = args[args.index('--') + 1]\\n"
-            "if target == '/opt/ai-platform/opencode':\\n"
-            "    index = args.index('/opt/ai-platform/opencode') - 1\\n"
-            "    target = args[index + 1]\\n"
-            "os.execvpe(target, [target, *args[args.index('--') + 2:]], os.environ)\\n",
+            f"#!{sys.executable}\n"
+            "import os, sys\n"
+            "args = sys.argv[1:]\n"
+            "target = args[args.index('--') + 1]\n"
+            "if target == '/opt/ai-platform/opencode':\n"
+            "    index = args.index('/opt/ai-platform/opencode') - 1\n"
+            "    target = args[index + 1]\n"
+            "os.execvpe(target, [target, *args[args.index('--') + 2:]], os.environ)\n",
             encoding="utf-8",
         )
         self.fake_bwrap.chmod(0o700)
@@ -94,7 +94,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "import json, os, sys\n"
             "from pathlib import Path\n"
             "from ai_platform.opencode_runtime import OpenCodeRuntime\n"
-            "runtime = self.make_runtime(termination_grace_seconds=0.1)\n"
+            "runtime = OpenCodeRuntime(bwrap_path=" + repr(str(self.fake_bwrap)) + ", termination_grace_seconds=0.1)\n"
             "started = runtime.start(" + repr(str(self.executable)) + ", "
             + repr(str(self.workspace)) + ")\n"
             "Path(" + repr(str(pid_file)) + ").write_text(json.dumps({"
