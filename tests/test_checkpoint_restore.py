@@ -106,6 +106,10 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         )
         self.assertTrue(preview.json()["index_preserved"])
         self.assertTrue(preview.json()["head_preserved"])
+        effects = {row["path"]: row.get("index_effect") for row in preview.json()["paths"]}
+        self.assertIn("differ from the restored working-tree file", effects["tracked.txt"])
+        self.assertIn("remain untracked", effects["new.txt"])
+        self.assertIn("unstaged deletion", effects["gone.txt"])
 
         result = self.execute(preview.json())
         self.assertEqual(result.status, 200, result.text)
@@ -183,6 +187,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         preview = self.preview(["tracked.txt"], ["tracked.txt"])
         self.assertEqual(preview.status, 200, preview.text)
         self.assertIn("staged", preview.json()["paths"][0]["conflict_reasons"])
+        self.assertTrue(preview.json()["paths"][0]["index_effect"])
 
         restored = self.execute(preview.json(), ["tracked.txt"])
         self.assertEqual(restored.status, 200, restored.text)
