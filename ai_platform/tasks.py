@@ -276,6 +276,8 @@ class TaskStore:
         provider_key: str,
         provider_session_id: str,
         metadata: dict[str, object],
+        *,
+        transition_from: str | None = None,
     ) -> dict[str, object]:
         if not self._valid_id(run_id):
             raise AppError(400, "invalid_id", "The run identifier is invalid.")
@@ -303,24 +305,54 @@ class TaskStore:
                 raise AppError(409, "historical_run_immutable", "Only the latest run can attach a provider session.")
             if row["status"] in {"completed", "failed", "cancelled", "recovery_required"}:
                 raise AppError(409, "run_not_active", "A provider session cannot be attached to this run.")
+            if transition_from is not None and transition_from != "starting":
+                raise AppError(400, "invalid_run_transition", "Provider attachment may only complete the starting transition.")
+            if transition_from is not None and row["status"] != transition_from:
+                raise AppError(409, "state_conflict", "The run changed before its provider session was attached.")
             if row["provider_key"] is not None or row["provider_session_id"] is not None:
                 raise AppError(409, "provider_session_already_attached", "A provider session is already attached to this run.")
+            now = _now()
+            target_status = "planning" if transition_from is not None else row["status"]
+            started_at = (row["started_at"] or now) if transition_from is not None else row["started_at"]
             connection.execute(
-                "UPDATE runs SET provider_key = ?, provider_session_id = ?, metadata_json = ? WHERE id = ?",
-                (provider_key, provider_session_id, metadata_json, run_id),
+                "UPDATE runs SET provider_key = ?, provider_session_id = ?, metadata_json = ?, "
+                "status = ?, started_at = ? WHERE id = ? AND status = ?",
+                (provider_key, provider_session_id, metadata_json, target_status, started_at, run_id, row["status"]),
             )
-            event = self.events.append_in_transaction(
+            events = [self.events.append_in_transaction(
                 connection,
                 "agent.session_attached",
                 {"task_id": row["task_id"], "run_id": run_id, "provider_key": provider_key,
                  "provider_session_id": provider_session_id},
                 task_id=row["task_id"],
                 run_id=run_id,
-            )
+            )]
+            if transition_from is not None:
+                events.append(self.events.append_in_transaction(
+                    connection,
+                    "run.status_changed",
+                    {"task_id": row["task_id"], "run_id": run_id, "from": transition_from, "to": target_status},
+                    task_id=row["task_id"],
+                    run_id=run_id,
+                ))
+                task = connection.execute("SELECT status FROM tasks WHERE id = ?", (row["task_id"],)).fetchone()
+                if task["status"] != RUN_TASK_STATUS[target_status]:
+                    connection.execute(
+                        "UPDATE tasks SET status = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
+                        (RUN_TASK_STATUS[target_status], now, row["task_id"]),
+                    )
+                    events.append(self.events.append_in_transaction(
+                        connection,
+                        "task.status_changed",
+                        {"task_id": row["task_id"], "run_id": run_id,
+                         "from": task["status"], "to": RUN_TASK_STATUS[target_status]},
+                        task_id=row["task_id"],
+                        run_id=run_id,
+                    ))
             result = _run(connection.execute(
                 f"SELECT {_RUN_SELECT} FROM runs WHERE id = ?", (run_id,)
             ).fetchone())
-        self._notify([event])
+        self._notify(events)
         return result
 
     def record_agent_event(

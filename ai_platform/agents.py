@@ -217,7 +217,8 @@ class AgentEventRecorder:
         metadata = dict(session.metadata)
         metadata["provider_version"] = info.version
         return self.tasks.attach_provider_session(
-            run_id, info.provider_id, session.provider_session_id, metadata
+            run_id, info.provider_id, session.provider_session_id, metadata,
+            transition_from="starting",
         )
 
     def persist(self, run_id: str, event: AgentEvent) -> Event | dict[str, object]:
