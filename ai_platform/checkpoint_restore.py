@@ -458,6 +458,8 @@ class CheckpointRestoreService:
                         if total_current_bytes > self.config.restore_max_total_bytes:
                             raise AppError(413, "restore_selection_too_large", "The selected current files exceed the total restore inspection limit.")
                     index = repo_state["index"].get(path)
+                    worktree_matches_base = self._matches_tree(current, base)
+                    worktree_matches_target = self._matches_tree(current, target)
                     index_matches_target = (
                         (index is None and target is None)
                         or (
@@ -489,8 +491,6 @@ class CheckpointRestoreService:
                             and index.get("oid") == base.get("oid")
                         )
                     )
-                    worktree_matches_base = self._matches_tree(current, base)
-                    worktree_matches_target = self._matches_tree(current, target)
                     reasons: list[str] = []
                     if not index_matches_base:
                         reasons.append("staged")
