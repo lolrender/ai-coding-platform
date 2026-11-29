@@ -32,6 +32,11 @@ jobs:
       # default AppArmor policy can block unprivileged user namespaces on
       # hosted runners. This only adjusts the disposable CI VM; runtime policy
       # in the application remains fail-closed and unchanged.
+      - name: Install bubblewrap for Linux sandbox integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+
       - name: Enable user namespaces for isolation tests
         run: |
           if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
