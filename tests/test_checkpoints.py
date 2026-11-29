@@ -12,6 +12,7 @@ from tests import ServerHarness
 class CheckpointApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.harness = ServerHarness()
+        self.harness.login()
         self.root = Path(self.harness.temp_dir.name) / "project"
         self.root.mkdir(mode=0o700)
         self.env = os.environ.copy()
@@ -30,12 +31,11 @@ class CheckpointApiTests(unittest.TestCase):
         self.head_before = self.git("rev-parse", "HEAD").decode("ascii").strip()
         self.branch_before = self.git("symbolic-ref", "HEAD").decode("ascii").strip()
         self.index_before = self.git("ls-files", "--stage", "-z")
-        self.git_status_before = self.git("status", "--porcelain=v1", "-z")
         self.git("config", "core.filemode", "true")
         (self.root / ".gitignore").write_text("ignored.tmp\n", encoding="utf-8")
         (self.root / "new.txt").write_text("new workspace content\n", encoding="utf-8")
         (self.root / "ignored.tmp").write_text("must not enter checkpoint\n", encoding="utf-8")
-        self.harness.login()
+        self.git_status_before = self.git("status", "--porcelain=v1", "-z")
         self.project = self.harness.register(str(self.root))
 
     def tearDown(self) -> None:
