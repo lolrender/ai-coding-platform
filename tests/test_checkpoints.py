@@ -401,6 +401,20 @@ class CheckpointApiTests(unittest.TestCase):
         self.assertEqual(detail.status, 409)
         self.assertEqual(detail.json()["error"]["code"], "checkpoint_object_invalid")
 
+    def test_detail_rejects_missing_checkpoint_tree_object(self) -> None:
+        created = self.harness.request("POST", self.collection_url, body={})
+        self.assertEqual(created.status, 201, created.text)
+        tree_sha = created.json()["target_tree_sha"]
+        loose_object = self.root / ".git" / "objects" / tree_sha[:2] / tree_sha[2:]
+        self.assertTrue(loose_object.is_file())
+        loose_object.unlink()
+
+        detail = self.harness.request(
+            "GET", self.collection_url + "/" + created.json()["id"]
+        )
+        self.assertEqual(detail.status, 409)
+        self.assertEqual(detail.json()["error"]["code"], "checkpoint_object_invalid")
+
     def test_detail_detects_corrupt_manifest(self) -> None:
         created = self.harness.request("POST", self.collection_url, body={})
         self.assertEqual(created.status, 201, created.text)
