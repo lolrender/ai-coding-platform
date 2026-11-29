@@ -73,9 +73,10 @@ def build_filesystem_sandbox_command(
         raise SandboxUnavailable("The OpenCode executable is unavailable.") from exc
     if not stat.S_ISREG(binary_info.st_mode) or not os.access(binary_path, os.X_OK):
         raise SandboxUnavailable("The OpenCode executable must be a regular executable file.")
-    if not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments):
+    if not isinstance(arguments, list) or not all(isinstance(arg, str) and "\x00" not in arg for arg in arguments):
         raise SandboxUnavailable("OpenCode arguments must be a list of strings.")
-    if not username or "\x00" in username or not password or "\x00" in password:
+    if (not isinstance(username, str) or not username or "\x00" in username
+            or not isinstance(password, str) or not password or "\x00" in password):
         raise SandboxUnavailable("OpenCode sandbox credentials are invalid.")
 
     if workspace_path == runtime_path or workspace_path.is_relative_to(runtime_path) or runtime_path.is_relative_to(workspace_path):
