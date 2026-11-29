@@ -85,7 +85,14 @@ class CheckpointRestoreService:
                 result["phase_before_interruption"] = prior_phase
                 result["status"] = "interrupted"
                 result["phase"] = "interrupted"
-                result["recovery_required"] = bool(result.get("pre_restore_checkpoint_id"))
+                recovery_id = result.get("pre_restore_checkpoint_id")
+                recovery_row = connection.execute(
+                    "SELECT status FROM checkpoints WHERE id = ?",
+                    (recovery_id,),
+                ).fetchone() if isinstance(recovery_id, str) else None
+                recovery_available = recovery_row is not None and recovery_row["status"] == "complete"
+                result["recovery_checkpoint_available"] = recovery_available
+                result["recovery_required"] = recovery_available
                 result["files_may_have_changed"] = bool(
                     result.get("files_may_have_changed") or prior_phase == "applying"
                     or result.get("next_path")
@@ -655,7 +662,7 @@ class CheckpointRestoreService:
                         if not isinstance(failed_result, dict):
                             failed_result = {}
                         # Keep every failed operation that may need a recovery checkpoint.
-                        if not failed_result.get("pre_restore_checkpoint_id") and not failed_result.get("files_may_have_changed"):
+                        if not failed_result.get("recovery_checkpoint_available") and not failed_result.get("files_may_have_changed"):
                             connection.execute(
                                 "DELETE FROM checkpoint_restore_previews WHERE id = ? AND state = 'failed'",
                                 (failed_row["id"],),
