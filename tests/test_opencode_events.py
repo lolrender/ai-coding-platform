@@ -74,6 +74,27 @@ class OpenCodeEventDecoderTests(unittest.TestCase):
         self.assertEqual(result.payload["code"], "ProviderError")
         self.assertNotIn("private-value", str(result.payload))
 
+    def test_session_error_without_optional_session_id_applies_to_active_stream(self) -> None:
+        result = decode_opencode_event(
+            self.event("session.error", {
+                "error": {"name": "ProviderError", "message": "private detail"},
+            }),
+            "ses_1",
+        )
+        self.assertEqual(result.kind, AgentEventKind.ERROR)
+        self.assertEqual(result.payload["code"], "ProviderError")
+        self.assertNotIn("private detail", str(result.payload))
+
+    def test_session_error_for_another_session_is_ignored(self) -> None:
+        result = decode_opencode_event(
+            self.event("session.error", {
+                "sessionID": "ses_other",
+                "error": {"name": "ProviderError"},
+            }),
+            "ses_1",
+        )
+        self.assertIsNone(result)
+
     def test_only_user_facing_text_deltas_are_emitted(self) -> None:
         text = decode_opencode_event(
             self.event("message.part.delta", {
