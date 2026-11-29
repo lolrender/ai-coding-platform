@@ -290,7 +290,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         rejected = self.execute(preview.json())
         self.assertEqual(rejected.status, 409)
         self.assertEqual(rejected.json()["error"]["code"], "restore_preview_corrupt")
-        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\n")
         self.assertEqual(len(self.harness.request("GET", self.collection_url).json()["checkpoints"]), 1)
 
     def test_preview_token_is_one_time(self) -> None:
