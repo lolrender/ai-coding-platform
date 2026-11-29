@@ -528,7 +528,7 @@ class CheckpointRestoreService:
                         diff_bytes += len(diff.encode("utf-8"))
                         if diff_bytes > self.config.max_diff_bytes:
                             raise AppError(413, "restore_preview_too_large", "The complete restore preview exceeds the review limit; no truncated preview was created.")
-                    conflict = bool(reasons)
+                    conflict = bool(reasons) and not worktree_matches_target
                     status = "already_target" if worktree_matches_target else ("conflict" if conflict else "clean")
                     action = "delete" if target is None else ("write" if not worktree_matches_target else "none")
                     path_rows.append({
