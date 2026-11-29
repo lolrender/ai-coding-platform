@@ -243,7 +243,7 @@ class OpenCodeHTTPClient:
     def reply_permission(self, session_id: str, permission_id: str, response: str) -> bool:
         if not isinstance(permission_id, str) or not permission_id or len(permission_id) > 512:
             raise ValueError("OpenCode permission identifier is invalid.")
-        if response not in {"once", "reject"}:
+        if not isinstance(response, str) or response not in {"once", "reject"}:
             raise ValueError("Only one-time approval or rejection is supported.")
         path = self._session_path(session_id, "/permissions/" + quote(permission_id, safe=""))
         result = self._json(
