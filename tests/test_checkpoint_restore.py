@@ -154,6 +154,45 @@ class CheckpointRestoreApiTests(unittest.TestCase):
         self.assertEqual((self.root / "tracked.txt").read_bytes(), b"changed after preview\n")
         self.assertEqual(len(self.harness.request("GET", self.collection_url).json()["checkpoints"]), 1)
 
+    def test_untracked_collision_requires_per_path_approval(self) -> None:
+        (self.root / "new.txt").unlink()
+        (self.root / "new.txt").write_bytes(b"untracked local collision\\n")
+        preview = self.preview(["new.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        row = preview.json()["paths"][0]
+        self.assertEqual(row["status"], "conflict")
+        self.assertIn("untracked_collision", row["conflict_reasons"])
+
+        restored = self.execute(preview.json(), ["new.txt"])
+        self.assertEqual(restored.status, 200, restored.text)
+        self.assertEqual((self.root / "new.txt").read_bytes(), b"checkpoint addition\\n")
+
+    def test_index_change_invalidates_preview(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        (self.root / "tracked.txt").write_bytes(b"staged after preview\\n")
+        self.git("add", "--", "tracked.txt")
+
+        stale = self.execute(preview.json())
+        self.assertEqual(stale.status, 409)
+        self.assertEqual(stale.json()["error"]["code"], "restore_preview_stale")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"staged after preview\\n")
+
+    def test_incomplete_pre_restore_checkpoint_refuses_all_writes(self) -> None:
+        self.reset_worktree_to_base()
+        preview = self.preview(["tracked.txt"])
+        self.assertEqual(preview.status, 200, preview.text)
+        outside = Path(self.harness.temp_dir.name) / "outside"
+        outside.write_text("outside", encoding="utf-8")
+        (self.root / "new-unsupported-link").symlink_to(outside)
+
+        refused = self.execute(preview.json())
+        self.assertEqual(refused.status, 409)
+        self.assertEqual(refused.json()["error"]["code"], "restore_recovery_checkpoint_incomplete")
+        self.assertEqual((self.root / "tracked.txt").read_bytes(), b"base tracked\\n")
+        self.assertTrue((self.root / "new-unsupported-link").is_symlink())
+
     def test_preview_token_is_one_time(self) -> None:
         self.reset_worktree_to_base()
         preview = self.preview(["tracked.txt"])
@@ -192,9 +231,7 @@ class CheckpointRestoreApiTests(unittest.TestCase):
 
     def test_unmerged_index_blocks_preview(self) -> None:
         base_oid = self.git("rev-parse", "HEAD:tracked.txt").decode().strip()
-        other_oid = self.git("hash-object", "-w", "--stdin")
         self.assertTrue(base_oid)
-        self.assertTrue(other_oid.strip())
         conflict_content = self.root / "conflict-content"
         conflict_content.write_bytes(b"unmerged alternative\n")
         alternative_oid = self.git("hash-object", "-w", "--", "conflict-content").decode().strip()
