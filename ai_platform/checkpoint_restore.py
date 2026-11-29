@@ -473,7 +473,7 @@ class CheckpointRestoreService:
                         elif target is not None and index is None:
                             index_effect = "The Git index has no entry for this path; the restored file will remain untracked."
                         elif target is not None and index is not None:
-                            index_effect = "The Git index entry will remain unchanged and will differ from the restored working-tree file."
+                            index_effect = "The Git index entry will remain unchanged; the restored working-tree file will differ from it, creating an unstaged working-tree change."
                     index_matches_base = (
                         (index is None and base is None)
                         or (
