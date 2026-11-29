@@ -468,7 +468,14 @@ class CheckpointRestoreService:
                     )
                     index_effect = None
                     if not index_matches_target:
-                        if target is None and index is not None:
+                        if worktree_matches_target:
+                            if target is None and index is not None:
+                                index_effect = "The working-tree file is already absent; the existing Git index entry remains unchanged."
+                            elif target is not None and index is None:
+                                index_effect = "The working-tree file already matches this checkpoint and remains untracked because the Git index has no entry."
+                            elif target is not None and index is not None:
+                                index_effect = "The Git index entry remains unchanged and differs from the working-tree file, which already matches this checkpoint."
+                        elif target is None and index is not None:
                             index_effect = "The Git index entry will remain unchanged; deleting this working-tree file will leave an unstaged deletion relative to the index."
                         elif target is not None and index is None:
                             index_effect = "The Git index has no entry for this path; the restored file will remain untracked."
