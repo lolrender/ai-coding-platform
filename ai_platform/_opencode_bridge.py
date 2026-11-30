@@ -96,7 +96,7 @@ def _parse_args() -> tuple[str, int, str | None, int | None, str | None, list[st
         or not socket_path.is_absolute() or socket_path.name != "opencode.sock"
         or not socket_path.parent.is_dir()
         or (options.mcp_socket is not None and (
-            options.mcp_socket != "/run/ai-platform/mcp.sock"
+            options.mcp_socket != "/run/ai-platform/mcp/mcp.sock"
             or isinstance(options.mcp_port, bool)
             or not isinstance(options.mcp_port, int)
             or not 1 <= options.mcp_port <= 65535

@@ -47,7 +47,9 @@ class MCPNamespaceBridgeTests(unittest.TestCase):
                 (runtime / name).mkdir(mode=0o700)
 
             token = "mcp-test-token-" + ("x" * 40)
-            mcp_socket = runtime / "mcp.sock"
+            mcp_dir = runtime / "mcp"
+            mcp_dir.mkdir(mode=0o700)
+            mcp_socket = mcp_dir / "mcp.sock"
             files = ProjectFiles(
                 workspace, max_file_bytes=4096, max_dir_entries=100, max_path_length=4096
             )

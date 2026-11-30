@@ -31,7 +31,7 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
         for name in ("home", "config", "data", "state", "tmp"):
             (self.runtime / name).mkdir()
         self.fake_bwrap = self.root / "bwrap"
-        self.fake_bwrap.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+        self.fake_bwrap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         self.fake_bwrap.chmod(0o700)
 
     def tearDown(self) -> None:
@@ -143,6 +143,13 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
 
     def test_mcp_bridge_requires_complete_configuration_and_is_mounted_read_only(self) -> None:
         module = Path(__file__).resolve().parents[1] / "ai_platform" / "_mcp_loopback_bridge.py"
+        self.runtime.chmod(0o700)
+        mcp_dir = self.runtime / "mcp"
+        mcp_dir.mkdir(mode=0o700)
+        mcp_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        mcp_socket.bind(str(mcp_dir / "mcp.sock"))
+        mcp_socket.close()
+        os.chmod(mcp_dir / "mcp.sock", 0o600)
         with self.assertRaises(SandboxUnavailable):
             build_filesystem_sandbox_command(
                 bwrap=self.fake_bwrap,
@@ -156,7 +163,7 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
                 python_prefix=Path("/usr"),
                 api_socket_path=self.runtime / "opencode.sock",
                 internal_port=39001,
-                mcp_socket_path=self.runtime / "mcp.sock",
+                mcp_socket_path=mcp_dir / "mcp.sock",
                 mcp_port=39002,
             )
         command = build_filesystem_sandbox_command(
@@ -172,12 +179,13 @@ class OpenCodeFilesystemSandboxTests(unittest.TestCase):
             api_socket_path=self.runtime / "opencode.sock",
             internal_port=39001,
             mcp_bridge_script=module,
-            mcp_socket_path=self.runtime / "mcp.sock",
+            mcp_socket_path=mcp_dir / "mcp.sock",
             mcp_port=39002,
         )
-        self.assertIn(f"--ro-bind\\n{module.resolve()}\\n/opt/ai-platform/mcp_bridge.py", "\\n".join(command))
+        self.assertIn(f"--ro-bind\n{module.resolve()}\n/opt/ai-platform/mcp_bridge.py", "\n".join(command))
         self.assertIn("--mcp-socket", command)
-        self.assertIn("/run/ai-platform/mcp.sock", command)
+        self.assertIn("/run/ai-platform/mcp/mcp.sock", command)
+        self.assertIn(f"--ro-bind\n{mcp_dir}\n/run/ai-platform/mcp", "\n".join(command))
         self.assertIn("--mcp-port", command)
         self.assertIn("39002", command)
 

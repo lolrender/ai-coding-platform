@@ -371,8 +371,8 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
 class MCPHTTPServer(_MCPUnixServer):
     """Session-bound, read-only MCP Streamable HTTP server over a private Unix socket.
 
-    The socket is intended to live in the per-run 0700 runtime directory. A
-    later runtime bridge can expose only this endpoint inside the isolated
+    The socket lives in a private per-run directory. The optional OpenCode
+    runtime bridge exposes this endpoint only on loopback inside its isolated
     network namespace; this server itself never binds a TCP interface.
     """
 

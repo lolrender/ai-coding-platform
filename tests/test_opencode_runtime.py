@@ -185,18 +185,27 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertFalse(process_running(guardian_pid), "guardian did not exit after cleanup")
 
+    def test_runtime_rejects_mcp_files_for_a_different_workspace(self) -> None:
+        other = self.root / "other-workspace"
+        other.mkdir()
+        files = ProjectFiles(other, max_file_bytes=1024, max_dir_entries=100, max_path_length=4096)
+        runtime = self.make_runtime()
+        with self.assertRaisesRegex(ValueError, "must match the isolated workspace"):
+            runtime.start(self.executable, self.workspace, mcp_files=files)
+        runtime.close()
+
     def test_runtime_starts_and_stops_optional_read_only_mcp_service(self) -> None:
         source = (
-            "import json, sys\\n"
-            "from http.server import BaseHTTPRequestHandler, HTTPServer\\n"
-            "port = int(sys.argv[sys.argv.index('--port') + 1])\\n"
-            "class Handler(BaseHTTPRequestHandler):\\n"
-            "    def do_GET(self):\\n"
-            "        body = json.dumps({'healthy': True, 'version': '1.2.3'}).encode()\\n"
-            "        self.send_response(200); self.send_header('Content-Length', str(len(body)))\\n"
-            "        self.end_headers(); self.wfile.write(body)\\n"
-            "    def log_message(self, *_): pass\\n"
-            "HTTPServer(('127.0.0.1', port), Handler).serve_forever()\\n"
+            "import json, sys\n"
+            "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+            "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
+            "class Handler(BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        body = json.dumps({'healthy': True, 'version': '1.2.3'}).encode()\n"
+            "        self.send_response(200); self.send_header('Content-Length', str(len(body)))\n"
+            "        self.end_headers(); self.wfile.write(body)\n"
+            "    def log_message(self, *_): pass\n"
+            "HTTPServer(('127.0.0.1', port), Handler).serve_forever()\n"
         )
         self._write_executable(source)
         (self.workspace / "visible.txt").write_text("workspace read only", encoding="utf-8")
@@ -235,7 +244,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             self.assertEqual(body["result"]["protocolVersion"], MCP_PROTOCOL_VERSION)
             self.assertTrue(response.headers.get("Mcp-Session-Id"))
             connection.close()
-            mcp_socket = Path(runtime._temporary.name) / "runtime" / "mcp.sock"
+            mcp_socket = Path(runtime._temporary.name) / "runtime" / "mcp" / "mcp.sock"
             self.assertTrue(mcp_socket.exists())
         finally:
             runtime.close()

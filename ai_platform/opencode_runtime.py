@@ -171,6 +171,13 @@ class OpenCodeRuntime:
                 raise ValueError("OpenCode MCP access requires a ProjectFiles instance.")
             binary = self._validated_executable(executable)
             working_directory = self._validated_directory(workspace, "workspace")
+            if mcp_files is not None:
+                try:
+                    mcp_root = Path(mcp_files.root).resolve(strict=True)
+                except (OSError, RuntimeError) as exc:
+                    raise ValueError("The MCP workspace root is unavailable.") from exc
+                if mcp_root != working_directory:
+                    raise ValueError("The MCP workspace root must match the isolated workspace.")
             try:
                 bwrap = resolve_bwrap(self.bwrap_executable)
                 systemd_run = resolve_systemd_run(self.systemd_run_executable)
@@ -198,9 +205,13 @@ class OpenCodeRuntime:
             mcp_server: MCPHTTPServer | None = None
             mcp_thread: threading.Thread | None = None
             if mcp_files is not None:
-                mcp_socket_path = runtime_root / "mcp.sock"
+                mcp_socket_dir = runtime_root / "mcp"
+                mcp_socket_dir.mkdir(mode=0o700)
+                mcp_socket_path = mcp_socket_dir / "mcp.sock"
                 mcp_token = secrets.token_urlsafe(32)
                 mcp_port = self._available_loopback_port()
+                while mcp_port == port:
+                    mcp_port = self._available_loopback_port()
                 try:
                     mcp_server = MCPHTTPServer(mcp_socket_path, mcp_token, mcp_files)
                     mcp_thread = threading.Thread(
