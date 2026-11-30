@@ -365,11 +365,11 @@ async function startRuntime() {
   setBusy(el.startRuntimeButton, true);
   try {
     await options.api("POST", "/api/runs/" + run.id + "/runtime", {});
-    if (selectedTaskId === taskId) await refresh();
   } catch (error) {
     options.showError(error);
   } finally {
     setBusy(el.startRuntimeButton, false);
+    if (selectedTaskId === taskId) await loadDetail();
   }
 }
 
@@ -381,11 +381,11 @@ async function stopRuntime() {
   setBusy(el.stopRuntimeButton, true);
   try {
     await options.api("DELETE", "/api/runs/" + run.id + "/runtime");
-    if (selectedTaskId === taskId) await refresh();
   } catch (error) {
     options.showError(error);
   } finally {
     setBusy(el.stopRuntimeButton, false);
+    if (selectedTaskId === taskId) await loadDetail();
   }
 }
 

@@ -755,6 +755,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
         }
 
     def _handle_runtime_status(self, run_id: str) -> None:
+        self.server.tasks.get_run(run_id)
         self._send_json(200, {"runtime": self._runtime_status_payload(run_id)})
 
     def _handle_runtime_start(self, run_id: str) -> None:

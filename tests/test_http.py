@@ -33,7 +33,6 @@ class StaticAndHealthTests(unittest.TestCase):
             self.assertIn('id="task-create-run-button"', index.text)
             self.assertIn('id="task-start-runtime-button"', index.text)
             self.assertIn('id="task-stop-runtime-button"', index.text)
-            self.assertIn('/api/runs/' + "0" * 32 + '/runtime', harness.request("GET", "/api/runs/" + "0" * 32 + "/runtime").text)
             self.assertIn('id="task-run-status"', index.text)
             self.assertIn('id="task-latest-run"', index.text)
             self.assertIn('id="task-run-timeline"', index.text)
@@ -1287,6 +1286,82 @@ class WorkspaceHttpTests(unittest.TestCase):
         )
         self.assertEqual(resp.status, 400)
         self.assertEqual(resp.json()["error"]["code"], "invalid_query")
+
+
+
+class OpenCodeRuntimeRouteTests(unittest.TestCase):
+    def test_runtime_start_status_and_stop_use_isolated_workspace(self) -> None:
+        from types import SimpleNamespace
+        import sys
+        from ai_platform.opencode_runtime_manager import OpenCodeRuntimeManager
+
+        class FakeRuntime:
+            def __init__(self) -> None:
+                self.running = False
+                self.closed = False
+
+            def start(self, executable, workspace, *, mcp_files=None):
+                self.running = True
+                self.workspace = Path(workspace)
+                self.mcp_files = mcp_files
+                return self.snapshot()
+
+            def wait_until_ready(self):
+                return None
+
+            def snapshot(self):
+                return SimpleNamespace(
+                    pid=1234, port=0, socket_path="", running=self.running,
+                    returncode=None if self.running else 0, stdout="", stderr="",
+                )
+
+            def close(self):
+                self.running = False
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as project_dir, ServerHarness() as harness:
+            harness.login()
+            project = harness.register(project_dir)
+            task_response = harness.request(
+                "POST", f"/api/projects/{project['id']}/tasks",
+                body={"title": "Runtime test", "request": "Inspect the project"},
+                headers={"Idempotency-Key": "runtime-test-task"},
+            )
+            self.assertEqual(task_response.status, 201, task_response.text)
+            task_id = task_response.json()["task"]["id"]
+            run_response = harness.request("POST", f"/api/tasks/{task_id}/runs", body={})
+            self.assertEqual(run_response.status, 201, run_response.text)
+            run_id = run_response.json()["run"]["id"]
+
+            fake_runtime = FakeRuntime()
+            harness.server.runtime_manager = OpenCodeRuntimeManager(lambda: fake_runtime)
+            with patch("ai_platform.http_server.shutil.which", return_value=str(Path(sys.executable).resolve())):
+                started = harness.request("POST", f"/api/runs/{run_id}/runtime", body={})
+            self.assertEqual(started.status, 201, started.text)
+            self.assertEqual(started.json()["run"]["status"], "planning")
+            self.assertTrue(started.json()["runtime"]["running"])
+            self.assertEqual(fake_runtime.workspace.name, "content")
+            self.assertIsNotNone(fake_runtime.mcp_files)
+
+            status = harness.request("GET", f"/api/runs/{run_id}/runtime")
+            self.assertEqual(status.status, 200, status.text)
+            self.assertTrue(status.json()["runtime"]["running"])
+
+            stopped = harness.request("DELETE", f"/api/runs/{run_id}/runtime")
+            self.assertEqual(stopped.status, 200, stopped.text)
+            self.assertEqual(stopped.json()["run"]["status"], "cancelled")
+            self.assertFalse(stopped.json()["runtime"]["registered"])
+            self.assertTrue(fake_runtime.closed)
+
+    def test_runtime_routes_require_authentication(self) -> None:
+        run_id = "a" * 32
+        with ServerHarness() as harness:
+            response = harness.request("GET", f"/api/runs/{run_id}/runtime", cookie=False)
+            self.assertEqual(response.status, 401)
+            response = harness.request(
+                "POST", f"/api/runs/{run_id}/runtime", body={}, cookie=False
+            )
+            self.assertEqual(response.status, 401)
 
 
 if __name__ == "__main__":
