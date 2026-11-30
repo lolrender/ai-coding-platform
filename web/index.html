@@ -196,6 +196,11 @@
                   <button id="task-create-run-button" type="button" class="secondary">Create run record</button>
                 </div>
                 <p id="task-run-status" class="task-run-status" role="status">Creating a run record does not launch an agent.</p>
+                <div class="task-latest-run" aria-live="polite">
+                  <h5>Latest attempt</h5>
+                  <div id="task-latest-run" class="task-latest-run-summary">No run has been recorded yet.</div>
+                  <ol id="task-run-timeline" class="task-run-timeline" aria-label="Recorded run milestones"></ol>
+                </div>
                 <ul id="task-run-list" class="task-record-list"></ul>
               </section>
               <section class="task-detail-section">
