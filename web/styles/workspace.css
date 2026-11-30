@@ -263,3 +263,57 @@
   #app-view .assistant-panel { min-height: 260px; }
   #app-view .editor-tabs-hint { display: none; }
 }
+
+/* Workspace view switcher keeps navigation focused instead of stacking every tool. */
+#app-view[data-workspace-view="explorer"] > .sidebar > .checkpoint-section,
+#app-view[data-workspace-view="explorer"] > .sidebar > .task-sidebar,
+#app-view[data-workspace-view="tasks"] > .sidebar > .file-section,
+#app-view[data-workspace-view="tasks"] > .sidebar > .checkpoint-section,
+#app-view[data-workspace-view="history"] > .sidebar > .file-section,
+#app-view[data-workspace-view="history"] > .sidebar > .task-sidebar { display: none !important; }
+#app-view[data-workspace-view="explorer"] > .sidebar > .sidebar-section:nth-child(2) { grid-row: 2 / 5; }
+#app-view[data-workspace-view="tasks"] > .sidebar > .task-sidebar,
+#app-view[data-workspace-view="history"] > .sidebar > .checkpoint-section {
+  display: flex !important;
+  grid-column: 1;
+  grid-row: 2 / 5;
+  border-right: 1px solid var(--border);
+  border-left: 0;
+  border-bottom: 0;
+}
+#app-view[data-workspace-view="tasks"] > .sidebar > .sidebar-section:nth-child(1),
+#app-view[data-workspace-view="history"] > .sidebar > .sidebar-section:nth-child(1) { grid-row: 1; }
+.workspace-view-switcher {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .2rem;
+  padding: .2rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.workspace-view-tab {
+  min-width: 0;
+  padding: .42rem .25rem;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-sm) - 2px);
+  font-size: .68rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.workspace-view-tab:hover { color: var(--text); background: var(--surface-2); }
+.workspace-view-tab.active {
+  color: var(--text);
+  background: var(--surface-2);
+  border-color: var(--border);
+  box-shadow: 0 1px 2px rgba(0,0,0,.2);
+}
+.workspace-view-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 1120px) {
+  #app-view[data-workspace-view="tasks"] > .sidebar > .task-sidebar,
+  #app-view[data-workspace-view="history"] > .sidebar > .checkpoint-section {
+    grid-column: 1; grid-row: 2 / 4;
+  }
+}
