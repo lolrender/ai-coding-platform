@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import traceback
@@ -32,6 +33,7 @@ from .workspaces import WorkspaceService
 from .checkpoints import CheckpointService
 from .checkpoint_restore import CheckpointRestoreService
 from .opencode_runtime_manager import OpenCodeRuntimeManager
+from .opencode_runtime import OpenCodeRuntimeError
 
 PROJECT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})(?:/(files|file|open))?$")
 FILE_STAT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/file/stat$")
@@ -55,6 +57,7 @@ TASK_CONTEXT_ROUTE = re.compile(r"^/api/tasks/([0-9a-f]{32})/context$")
 TASK_EVENTS_ROUTE = re.compile(r"^/api/tasks/([0-9a-f]{32})/events$")
 RUN_ROUTE = re.compile(r"^/api/runs/([0-9a-f]{32})$")
 RUN_APPROVALS_ROUTE = re.compile(r"^/api/runs/([0-9a-f]{32})/approvals$")
+RUN_RUNTIME_ROUTE = re.compile(r"^/api/runs/([0-9a-f]{32})/runtime$")
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
@@ -312,6 +315,28 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._require_auth()
             self._send_json(200, {"approvals": self.server.tasks.list_approvals(run_approvals.group(1))})
             return
+
+        run_runtime = RUN_RUNTIME_ROUTE.match(path)
+        if run_runtime:
+            run_id = run_runtime.group(1)
+            self._reject_unknown_query(set())
+            if method == "GET":
+                self._require_auth()
+                self._handle_runtime_status(run_id)
+                return
+            if method == "POST":
+                self._require_origin()
+                self._require_auth()
+                self._require_csrf()
+                self._handle_runtime_start(run_id)
+                return
+            if method == "DELETE":
+                self._require_origin()
+                self._require_auth()
+                self._require_csrf()
+                self._handle_runtime_stop(run_id)
+                return
+            raise AppError(405, "method_not_allowed", "That method is not allowed for this resource.")
 
         run_route = RUN_ROUTE.match(path)
         if run_route:
@@ -716,6 +741,113 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
         if payload:
             raise AppError(400, "invalid_run", "Run creation does not accept request fields.")
         self._send_json(201, {"run": self.server.tasks.create_run(task_id)})
+
+    def _runtime_status_payload(self, run_id: str) -> dict[str, object]:
+        runtime = self.server.runtime_manager.get(run_id)
+        if runtime is None:
+            return {"registered": False, "running": False, "pid": None, "returncode": None}
+        snapshot = runtime.snapshot()
+        return {
+            "registered": True,
+            "running": snapshot.running,
+            "pid": snapshot.pid,
+            "returncode": snapshot.returncode,
+        }
+
+    def _handle_runtime_status(self, run_id: str) -> None:
+        self._send_json(200, {"runtime": self._runtime_status_payload(run_id)})
+
+    def _handle_runtime_start(self, run_id: str) -> None:
+        if self._read_json():
+            raise AppError(400, "invalid_runtime", "Runtime start does not accept request fields.")
+        run = self.server.tasks.get_run(run_id)
+        existing = self.server.runtime_manager.get(run_id)
+        if existing is not None:
+            snapshot = existing.snapshot()
+            if snapshot.running:
+                self._send_json(200, {"run": run, "runtime": self._runtime_status_payload(run_id)})
+                return
+            raise AppError(409, "runtime_exited", "The registered OpenCode runtime has exited; stop it before starting another.")
+        if run["status"] != "created":
+            raise AppError(409, "run_not_startable", "Only a newly created run can start an OpenCode runtime.")
+        executable = shutil.which("opencode")
+        if not executable:
+            raise AppError(503, "opencode_unavailable", "OpenCode was not found on the server PATH.")
+        try:
+            executable_path = Path(executable).resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise AppError(503, "opencode_unavailable", "The OpenCode executable is unavailable.") from exc
+
+        self.server.tasks.transition_run(run_id, "starting", expected_status="created")
+        runtime_registered = False
+        try:
+            workspace = self.server.workspaces.create_workspace(run["project_id"], run_id)
+            if workspace.get("state") != "ready":
+                raise AppError(409, "workspace_not_ready", "The isolated run workspace is not ready.")
+            workspace_path = Path(str(workspace["workspace_path"]))
+            mcp_files = ProjectFiles(
+                workspace_path,
+                max_file_bytes=self.server.config.max_file_bytes,
+                max_dir_entries=self.server.config.max_dir_entries,
+                max_path_length=self.server.config.max_path_length,
+            )
+            self.server.runtime_manager.start(
+                run_id, executable_path, workspace_path, mcp_files=mcp_files
+            )
+            runtime_registered = True
+            runtime = self.server.runtime_manager.get(run_id)
+            if runtime is None:
+                raise OpenCodeRuntimeError("The OpenCode runtime was not registered.")
+            runtime.wait_until_ready()
+            snapshot = runtime.snapshot()
+            if not snapshot.running:
+                raise OpenCodeRuntimeError("The OpenCode runtime exited during readiness verification.")
+            updated = self.server.tasks.transition_run(
+                run_id, "planning", expected_status="starting"
+            )
+        except Exception as exc:
+            cleanup_failed = False
+            if runtime_registered:
+                try:
+                    self.server.runtime_manager.close_run(run_id)
+                except Exception:
+                    cleanup_failed = True
+            target = "recovery_required" if cleanup_failed else "failed"
+            try:
+                self.server.tasks.transition_run(run_id, target, expected_status="starting")
+            except AppError:
+                pass
+            if isinstance(exc, AppError):
+                raise
+            raise AppError(503, "runtime_start_failed", "The isolated OpenCode runtime could not be started safely.") from exc
+        self._send_json(201, {
+            "run": updated,
+            "runtime": self._runtime_status_payload(run_id),
+            "provider_execution": False,
+        })
+
+    def _handle_runtime_stop(self, run_id: str) -> None:
+        run = self.server.tasks.get_run(run_id)
+        runtime = self.server.runtime_manager.get(run_id)
+        if runtime is None:
+            raise AppError(404, "runtime_not_found", "No OpenCode runtime is registered for this run.")
+        if run["status"] not in {"starting", "planning"}:
+            raise AppError(409, "runtime_not_stoppable", "This run is not in a stoppable runtime state.")
+        self.server.tasks.transition_run(run_id, "cancelling", expected_status=str(run["status"]))
+        try:
+            self.server.runtime_manager.close_run(run_id)
+        except Exception as exc:
+            try:
+                self.server.tasks.transition_run(
+                    run_id, "recovery_required", expected_status="cancelling"
+                )
+            except AppError:
+                pass
+            raise AppError(503, "runtime_cleanup_failed", "OpenCode cleanup could not be confirmed; recovery is required.") from exc
+        updated = self.server.tasks.transition_run(
+            run_id, "cancelled", expected_status="cancelling"
+        )
+        self._send_json(200, {"run": updated, "runtime": self._runtime_status_payload(run_id)})
 
     def _handle_context_append(self, task_id: str) -> None:
         payload = self._read_json()

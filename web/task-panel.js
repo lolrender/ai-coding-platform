@@ -16,6 +16,8 @@ const el = {
   context: document.querySelector("#task-context-list"),
   runs: document.querySelector("#task-run-list"),
   createRunButton: document.querySelector("#task-create-run-button"),
+  startRuntimeButton: document.querySelector("#task-start-runtime-button"),
+  stopRuntimeButton: document.querySelector("#task-stop-runtime-button"),
   runStatus: document.querySelector("#task-run-status"),
   latestRun: document.querySelector("#task-latest-run"),
   runTimeline: document.querySelector("#task-run-timeline"),
@@ -219,6 +221,11 @@ async function loadDetail() {
     const context = results[1].items || [];
     const events = results[2].events || [];
     const runs = results[3].runs || [];
+    const latestRun = runs[0] || null;
+    const runtimePage = latestRun
+      ? await options.api("GET", "/api/runs/" + latestRun.id + "/runtime")
+      : { runtime: { registered: false, running: false } };
+    if (version !== detailVersion || selectedTaskId !== taskId || !project || project.id !== projectId) return;
     const approvalPages = await Promise.all(runs.slice(0, 15).map((run) =>
       options.api("GET", "/api/runs/" + run.id + "/approvals")
     ));
@@ -230,7 +237,6 @@ async function loadDetail() {
     renderActivity(events);
     renderContext(context);
     renderRuns(runs);
-    const latestRun = runs[0] || null;
     renderLatestRun(latestRun);
     const activeRunStates = new Set([
       "created", "starting", "planning", "awaiting_approval", "running",
@@ -239,13 +245,20 @@ async function loadDetail() {
     const runIsActive = Boolean(latestRun && activeRunStates.has(latestRun.status));
     el.createRunButton.disabled = runIsActive || task.status === "completed";
     el.createRunButton.textContent = runIsActive ? "Run already active" : "Create run record";
+    const runtimeRunning = runtimePage.runtime && runtimePage.runtime.running === true;
+    el.startRuntimeButton.disabled = !latestRun || latestRun.status !== "created" || runtimeRunning;
+    el.stopRuntimeButton.disabled = !runtimeRunning;
     setText(
       el.runStatus,
       task.status === "completed"
         ? "This task is complete and cannot be run again."
         : runIsActive
           ? "An active or uncertain run already exists. Resolve it before creating another."
-          : "This saves a run record only. It does not start OpenCode or send a prompt to a provider.",
+          : runtimeRunning
+            ? "OpenCode is running in the isolated workspace. Provider prompts and external provider access are disabled."
+            : latestRun && latestRun.status === "created"
+              ? "Start the local OpenCode runtime in an isolated workspace. This does not submit a prompt or contact a provider."
+              : "Creating a run record does not start OpenCode. Start is available for a new run.",
     );
     renderApprovals(approvals);
   } catch (error) {
@@ -344,6 +357,38 @@ async function createRun() {
   if (created && selectedTaskId === taskId) await refresh();
 }
 
+async function startRuntime() {
+  const runsResponse = await options.api("GET", "/api/tasks/" + selectedTaskId + "/runs");
+  const run = (runsResponse.runs || [])[0];
+  if (!run || run.status !== "created" || el.startRuntimeButton.disabled) return;
+  const taskId = selectedTaskId;
+  setBusy(el.startRuntimeButton, true);
+  try {
+    await options.api("POST", "/api/runs/" + run.id + "/runtime", {});
+    if (selectedTaskId === taskId) await refresh();
+  } catch (error) {
+    options.showError(error);
+  } finally {
+    setBusy(el.startRuntimeButton, false);
+  }
+}
+
+async function stopRuntime() {
+  const runsResponse = await options.api("GET", "/api/tasks/" + selectedTaskId + "/runs");
+  const run = (runsResponse.runs || [])[0];
+  if (!run || el.stopRuntimeButton.disabled) return;
+  const taskId = selectedTaskId;
+  setBusy(el.stopRuntimeButton, true);
+  try {
+    await options.api("DELETE", "/api/runs/" + run.id + "/runtime");
+    if (selectedTaskId === taskId) await refresh();
+  } catch (error) {
+    options.showError(error);
+  } finally {
+    setBusy(el.stopRuntimeButton, false);
+  }
+}
+
 async function addNote(event) {
   event.preventDefault();
   const taskId = selectedTaskId;
@@ -375,6 +420,12 @@ export function initTaskPanel(config) {
   el.noteForm.addEventListener("submit", addNote);
   el.createRunButton.addEventListener("click", () => {
     void createRun();
+  });
+  el.startRuntimeButton.addEventListener("click", () => {
+    void startRuntime();
+  });
+  el.stopRuntimeButton.addEventListener("click", () => {
+    void stopRuntime();
   });
   el.refreshButton.addEventListener("click", () => {
     void refresh();
