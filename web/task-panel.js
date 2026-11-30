@@ -14,6 +14,8 @@ const el = {
   activity: document.querySelector("#task-activity-list"),
   context: document.querySelector("#task-context-list"),
   runs: document.querySelector("#task-run-list"),
+  createRunButton: document.querySelector("#task-create-run-button"),
+  runStatus: document.querySelector("#task-run-status"),
   approvals: document.querySelector("#task-approval-list"),
   refreshButton: document.querySelector("#task-refresh-button"),
   noteForm: document.querySelector("#task-note-form"),
@@ -185,6 +187,22 @@ async function loadDetail() {
     renderActivity(events);
     renderContext(context);
     renderRuns(runs);
+    const latestRun = runs[0] || null;
+    const activeRunStates = new Set([
+      "created", "starting", "planning", "awaiting_approval", "running",
+      "paused", "cancelling", "recovery_required",
+    ]);
+    const runIsActive = Boolean(latestRun && activeRunStates.has(latestRun.status));
+    el.createRunButton.disabled = runIsActive || task.status === "completed";
+    el.createRunButton.textContent = runIsActive ? "Run already active" : "Create run record";
+    setText(
+      el.runStatus,
+      task.status === "completed"
+        ? "This task is complete and cannot be run again."
+        : runIsActive
+          ? "An active or uncertain run already exists. Resolve it before creating another."
+          : "This saves a run record only. It does not start OpenCode or send a prompt to a provider.",
+    );
     renderApprovals(approvals);
   } catch (error) {
     if (version === detailVersion) options.showError(error);
@@ -262,6 +280,22 @@ async function createTask(event) {
   }
 }
 
+async function createRun() {
+  const taskId = selectedTaskId;
+  if (!taskId || el.createRunButton.disabled) return;
+  setBusy(el.createRunButton, true);
+  let created = false;
+  try {
+    await options.api("POST", "/api/tasks/" + taskId + "/runs", {});
+    created = true;
+  } catch (error) {
+    options.showError(error);
+  } finally {
+    setBusy(el.createRunButton, false);
+  }
+  if (created && selectedTaskId === taskId) await refresh();
+}
+
 async function addNote(event) {
   event.preventDefault();
   const taskId = selectedTaskId;
@@ -290,6 +324,9 @@ export function initTaskPanel(config) {
   options = config;
   el.createForm.addEventListener("submit", createTask);
   el.noteForm.addEventListener("submit", addNote);
+  el.createRunButton.addEventListener("click", () => {
+    void createRun();
+  });
   el.refreshButton.addEventListener("click", () => {
     void refresh();
   });
