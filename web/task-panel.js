@@ -12,6 +12,7 @@ const el = {
   panelTitle: document.querySelector("#task-panel-title"),
   request: document.querySelector("#task-panel-request"),
   activity: document.querySelector("#task-activity-list"),
+  eventStatus: document.querySelector("#task-event-status"),
   context: document.querySelector("#task-context-list"),
   runs: document.querySelector("#task-run-list"),
   createRunButton: document.querySelector("#task-create-run-button"),
@@ -30,6 +31,20 @@ let selectedTaskId = null;
 let listVersion = 0;
 let detailVersion = 0;
 let refreshTimer = null;
+let eventStreamConnected = false;
+let lastLiveEvent = null;
+
+function renderEventStatus() {
+  if (!selectedTaskId) {
+    setText(el.eventStatus, "Waiting for a task");
+  } else if (!eventStreamConnected) {
+    setText(el.eventStatus, "Reconnecting to live updates");
+  } else if (lastLiveEvent) {
+    setText(el.eventStatus, "Live · " + lastLiveEvent.label + " · " + formatDate(lastLiveEvent.createdAt));
+  } else {
+    setText(el.eventStatus, "Live updates connected");
+  }
+}
 
 function setText(node, value) {
   node.textContent = value === null || value === undefined ? "" : String(value);
@@ -226,6 +241,8 @@ export async function refresh() {
       await loadDetail();
     } else if (selectedTaskId) {
       selectedTaskId = null;
+      lastLiveEvent = null;
+      renderEventStatus();
       detailVersion += 1;
       el.panel.hidden = true;
       renderList();
@@ -241,6 +258,8 @@ async function openTask(taskId) {
     if (!options.onActivate()) return;
   }
   selectedTaskId = taskId;
+  lastLiveEvent = null;
+  renderEventStatus();
   renderList();
   el.panel.hidden = false;
   await loadDetail();
@@ -322,6 +341,7 @@ async function addNote(event) {
 
 export function initTaskPanel(config) {
   options = config;
+  renderEventStatus();
   el.createForm.addEventListener("submit", createTask);
   el.noteForm.addEventListener("submit", addNote);
   el.createRunButton.addEventListener("click", () => {
@@ -340,6 +360,8 @@ export function initTaskPanel(config) {
       project = nextProject;
       tasks = [];
       selectedTaskId = null;
+      lastLiveEvent = null;
+      renderEventStatus();
       listVersion += 1;
       detailVersion += 1;
       el.panel.hidden = true;
@@ -375,8 +397,21 @@ export function initTaskPanel(config) {
       renderList();
     },
     refresh,
-    handleEvent() {
-      if (!project) return;
+    setEventConnection(connected) {
+      eventStreamConnected = connected === true;
+      renderEventStatus();
+    },
+    handleEvent(eventName, eventData) {
+      if (!project || !selectedTaskId) return;
+      const payload = eventData && eventData.payload && typeof eventData.payload === "object"
+        ? eventData.payload
+        : {};
+      if (payload.task_id !== selectedTaskId) return;
+      lastLiveEvent = {
+        label: String(eventName || eventData.type || "task update").replaceAll(".", " "),
+        createdAt: eventData.created_at || null,
+      };
+      renderEventStatus();
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => {
         refreshTimer = null;

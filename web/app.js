@@ -777,11 +777,13 @@ function connectEvents() {
   source.onopen = () => {
     if (state.events === source) {
       setStatus("Live", "ok");
+      taskPanel.setEventConnection(true);
     }
   };
   source.onerror = () => {
     if (state.events === source) {
       setStatus("Reconnecting", "warn");
+      taskPanel.setEventConnection(false);
     }
   };
   source.addEventListener("project.added", scheduleProjectRefresh);
@@ -800,7 +802,9 @@ function connectEvents() {
     "agent.plan", "agent.text", "agent.status", "agent.tool_activity",
     "agent.completed", "agent.error", "agent.session_lost",
   ]) {
-    source.addEventListener(eventName, () => taskPanel.handleEvent());
+    source.addEventListener(eventName, (event) => {
+      taskPanel.handleEvent(eventName, parseEventData(event));
+    });
   }
   source.addEventListener("events.gap", () => {
     void refreshAll();
@@ -814,6 +818,7 @@ function closeEvents() {
   if (state.events) {
     state.events.close();
     state.events = null;
+    taskPanel.setEventConnection(false);
   }
 }
 

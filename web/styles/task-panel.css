@@ -161,6 +161,12 @@
   margin: 0;
 }
 
+.task-event-status {
+  color: var(--faint);
+  font-size: 0.68rem;
+  text-align: right;
+}
+
 .task-run-status {
   margin-bottom: 0.7rem;
   color: var(--muted);
