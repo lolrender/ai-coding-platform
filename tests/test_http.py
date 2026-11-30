@@ -1084,6 +1084,31 @@ class WorkspaceHttpTests(unittest.TestCase):
         self.assertTrue(payload["review_id"])
         self.assertIn("original.txt", {item["path"] for item in payload["changes"]["modified"]})
 
+    def test_workspace_review_and_apply_reject_running_runtime(self) -> None:
+        self.create_workspace()
+
+        class RunningRuntime:
+            def snapshot(self):
+                from types import SimpleNamespace
+                return SimpleNamespace(running=True)
+
+        class RuntimeManager:
+            def get(self, run_id):
+                return RunningRuntime()
+
+        self.harness.server.runtime_manager = RuntimeManager()
+        review_path = f"/api/projects/{self.project_id}/workspaces/{self.run_id}/review"
+        response = self.harness.request("POST", review_path, body={})
+        self.assertEqual(response.status, 409, response.text)
+        self.assertEqual(response.json()["error"]["code"], "workspace_runtime_running")
+        apply_path = f"/api/projects/{self.project_id}/workspaces/{self.run_id}/apply"
+        response = self.harness.request(
+            "POST", apply_path,
+            body={"review_id": "a" * 32, "selected_paths": ["original.txt"]},
+        )
+        self.assertEqual(response.status, 409, response.text)
+        self.assertEqual(response.json()["error"]["code"], "workspace_runtime_running")
+
     def test_workspace_review_route_rejects_nonempty_body(self) -> None:
         self.create_workspace()
         response = self.harness.request(

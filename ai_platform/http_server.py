@@ -992,7 +992,16 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
         workspace = self.server.workspaces.create_workspace(project_id, run_id)
         self._send_json(201, workspace)
 
+    def _require_workspace_runtime_stopped(self, run_id: str) -> None:
+        runtime = self.server.runtime_manager.get(run_id)
+        if runtime is not None and runtime.snapshot().running:
+            raise AppError(
+                409, "workspace_runtime_running",
+                "Stop the OpenCode runtime before reviewing or applying workspace changes.",
+            )
+
     def _handle_workspace_review(self, project_id: str, run_id: str) -> None:
+        self._require_workspace_runtime_stopped(run_id)
         self._reject_unknown_query(set())
         payload = self._read_json()
         if payload:
@@ -1001,6 +1010,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, review)
 
     def _handle_workspace_apply(self, project_id: str, run_id: str) -> None:
+        self._require_workspace_runtime_stopped(run_id)
         self._reject_unknown_query(set())
         payload = self._read_json()
         if set(payload) != {"review_id", "selected_paths"}:
