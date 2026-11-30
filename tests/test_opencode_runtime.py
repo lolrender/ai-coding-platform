@@ -86,6 +86,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "'args': sys.argv[1:], "
             "'home': os.environ.get('HOME'), "
             "'config': os.environ.get('XDG_CONFIG_HOME'), "
+            "'opencode_config': os.environ.get('OPENCODE_CONFIG'), "
             "'data': os.environ.get('XDG_DATA_HOME'), "
             "'state': os.environ.get('XDG_STATE_HOME'), "
             "'password': os.environ.get('OPENCODE_SERVER_PASSWORD'), "
@@ -133,6 +134,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             runtime_root = Path(started.socket_path).parent
             self.assertEqual(payload["home"], str(runtime_root / "home"))
             self.assertEqual(payload["config"], str(runtime_root / "config"))
+            self.assertIsNone(payload["opencode_config"])
             self.assertEqual(payload["data"], str(runtime_root / "data"))
             self.assertEqual(payload["state"], str(runtime_root / "state"))
             self.assertIsNone(payload["password"])
@@ -214,8 +216,14 @@ class OpenCodeRuntimeTests(unittest.TestCase):
 
     def test_runtime_starts_and_stops_optional_read_only_mcp_service(self) -> None:
         source = (
-            "import json, sys\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
             "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+            "config_path = os.environ.get('OPENCODE_CONFIG')\n"
+            "if not config_path: raise SystemExit('OpenCode MCP config path was not set')\n"
+            "config = json.loads(Path(config_path).read_text(encoding='utf-8'))\n"
+            "if config.get('mcp', {}).get('platform', {}).get('type') != 'remote': raise SystemExit('OpenCode MCP config was not loaded')\n"
+            "if any('Bearer ' in value for value in os.environ.values()): raise SystemExit('MCP bearer token leaked into child environment')\n"
             "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
             "class Handler(BaseHTTPRequestHandler):\n"
             "    def do_GET(self):\n"
