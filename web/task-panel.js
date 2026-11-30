@@ -22,6 +22,11 @@ const el = {
   latestRun: document.querySelector("#task-latest-run"),
   runTimeline: document.querySelector("#task-run-timeline"),
   approvals: document.querySelector("#task-approval-list"),
+  workspaceSection: document.querySelector("#task-workspace-review"),
+  workspaceSummary: document.querySelector("#task-workspace-summary"),
+  workspaceChanges: document.querySelector("#task-workspace-changes"),
+  workspaceReviewButton: document.querySelector("#task-workspace-review-button"),
+  workspaceApplyButton: document.querySelector("#task-workspace-apply-button"),
   refreshButton: document.querySelector("#task-refresh-button"),
   noteForm: document.querySelector("#task-note-form"),
   noteInput: document.querySelector("#task-note-input"),
@@ -37,6 +42,8 @@ let detailVersion = 0;
 let refreshTimer = null;
 let eventStreamConnected = false;
 let lastLiveEvent = null;
+let workspaceReviewId = null;
+let workspaceReviewPaths = [];
 
 function renderEventStatus() {
   if (!selectedTaskId) {
@@ -191,6 +198,36 @@ function renderRuns(runs) {
   });
 }
 
+function renderWorkspaceChanges(changes, review = null) {
+  el.workspaceChanges.replaceChildren(); workspaceReviewPaths = [];
+  const groups = review && review.changes ? review.changes : changes;
+  const labels = [["added","Added"],["modified","Modified"],["deleted","Deleted"],["conflicted","Conflicts"],["unsupported","Unsupported"]];
+  let total = 0;
+  for (const [key,label] of labels) {
+    const entries = Array.isArray(groups && groups[key]) ? groups[key] : []; if (!entries.length) continue;
+    el.workspaceChanges.append(makeRecord("h5","task-workspace-group-title",label+" ("+entries.length+")"));
+    const list=document.createElement("ul"); list.className="task-workspace-change-list";
+    for (const entry of entries) {
+      total++; const item=document.createElement("li"); item.className="task-workspace-change";
+      const classification=entry.classification||key;
+      if (review && ["added","modified","deleted"].includes(classification)) {
+        const checkbox=document.createElement("input"); checkbox.type="checkbox"; checkbox.value=entry.path;
+        checkbox.setAttribute("aria-label","Select "+entry.path+" for apply");
+        checkbox.addEventListener("change",()=>{workspaceReviewPaths=Array.from(el.workspaceChanges.querySelectorAll('input[type="checkbox"]:checked'),input=>input.value);el.workspaceApplyButton.disabled=workspaceReviewPaths.length===0;});
+        item.append(checkbox);
+      }
+      item.append(makeRecord("code","task-workspace-path",entry.path));
+      item.append(makeRecord("span","task-workspace-classification",classification.replaceAll("_"," ")));
+      if(entry.reason)item.append(makeRecord("small","task-workspace-reason",entry.reason.replaceAll("_"," ")));
+      list.append(item);
+    }
+    el.workspaceChanges.append(list);
+  }
+  if(!total)el.workspaceChanges.append(makeRecord("p","task-record-empty","No workspace changes to review."));
+  const unsupported=changes&&Array.isArray(changes.unsupported_entries)?changes.unsupported_entries.length:0;
+  setText(el.workspaceSummary,total+" change entries"+(unsupported?" · "+unsupported+" unsupported workspace entries":""));
+  el.workspaceApplyButton.disabled=true;
+}
 function renderApprovals(approvals) {
   renderRecords(el.approvals, approvals, "No approval requests recorded.", (approval) => {
     const item = document.createElement("li");
@@ -225,6 +262,12 @@ async function loadDetail() {
     const runtimePage = latestRun
       ? await options.api("GET", "/api/runs/" + latestRun.id + "/runtime")
       : { runtime: { registered: false, running: false } };
+    if (version !== detailVersion || selectedTaskId !== taskId || !project || project.id !== projectId) return;
+    let workspaceChanges = null;
+    if (latestRun && latestRun.status !== "created") {
+      try { workspaceChanges = await options.api("GET", "/api/projects/" + projectId + "/workspaces/" + latestRun.id + "/changes"); }
+      catch (error) { if (!(error instanceof ApiError) || error.status !== 404) throw error; }
+    }
     if (version !== detailVersion || selectedTaskId !== taskId || !project || project.id !== projectId) return;
     const approvalPages = await Promise.all(runs.slice(0, 15).map((run) =>
       options.api("GET", "/api/runs/" + run.id + "/approvals")
@@ -261,6 +304,11 @@ async function loadDetail() {
               : "Creating a run record does not start OpenCode. Start is available for a new run.",
     );
     renderApprovals(approvals);
+    workspaceReviewId = null;
+    renderWorkspaceChanges(workspaceChanges || {added:[],modified:[],deleted:[],unsupported_entries:[]});
+    el.workspaceSection.hidden = !workspaceChanges;
+    el.workspaceReviewButton.disabled = !workspaceChanges || runtimeRunning;
+    el.workspaceApplyButton.disabled = true;
   } catch (error) {
     if (version === detailVersion) options.showError(error);
   }
@@ -391,6 +439,29 @@ async function stopRuntime() {
   }
 }
 
+async function reviewWorkspace() {
+  const taskId=selectedTaskId; if(!taskId||!project||el.workspaceReviewButton.disabled)return;
+  setBusy(el.workspaceReviewButton,true);
+  try {
+    const response=await options.api("GET","/api/tasks/"+taskId+"/runs"); const run=(response.runs||[])[0]; if(!run)return;
+    const review=await options.api("POST","/api/projects/"+project.id+"/workspaces/"+run.id+"/review",{});
+    workspaceReviewId=review.review_id; renderWorkspaceChanges({unsupported_entries:[]},review);
+    setText(el.workspaceSummary,"Review created · select clean changes to copy into the project.");
+  } catch(error){options.showError(error);} finally{setBusy(el.workspaceReviewButton,false);}
+}
+
+async function applyWorkspaceChanges() {
+  const taskId=selectedTaskId, projectId=project&&project.id, paths=[...workspaceReviewPaths];
+  if(!taskId||!projectId||!workspaceReviewId||!paths.length||el.workspaceApplyButton.disabled)return;
+  if(!window.confirm("Apply "+paths.length+" selected workspace change(s) to the registered project?"))return;
+  setBusy(el.workspaceApplyButton,true);
+  try {
+    const response=await options.api("GET","/api/tasks/"+taskId+"/runs"); const run=(response.runs||[])[0]; if(!run)return;
+    const result=await options.api("POST","/api/projects/"+projectId+"/workspaces/"+run.id+"/apply",{review_id:workspaceReviewId,selected_paths:paths});
+    workspaceReviewId=null; workspaceReviewPaths=[];
+    setText(el.workspaceSummary,(result.paths_applied||[]).length+" selected path(s) applied.");
+  } catch(error){options.showError(error);} finally{setBusy(el.workspaceApplyButton,false);if(selectedTaskId===taskId)await loadDetail();}
+}
 async function addNote(event) {
   event.preventDefault();
   const taskId = selectedTaskId;
@@ -429,6 +500,8 @@ export function initTaskPanel(config) {
   el.stopRuntimeButton.addEventListener("click", () => {
     void stopRuntime();
   });
+  el.workspaceReviewButton.addEventListener("click", () => { void reviewWorkspace(); });
+  el.workspaceApplyButton.addEventListener("click", () => { void applyWorkspaceChanges(); });
   el.refreshButton.addEventListener("click", () => {
     void refresh();
   });

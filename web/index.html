@@ -205,6 +205,18 @@
                 </div>
                 <ul id="task-run-list" class="task-record-list"></ul>
               </section>
+              <section id="task-workspace-review" class="task-detail-section" hidden>
+                <div class="task-section-heading">
+                  <h4>Workspace changes</h4>
+                  <div class="task-workspace-actions">
+                    <button id="task-workspace-review-button" type="button" class="secondary" disabled>Review changes</button>
+                    <button id="task-workspace-apply-button" type="button" class="primary" disabled>Apply selected</button>
+                  </div>
+                </div>
+                <p id="task-workspace-summary" class="task-run-status">No workspace to review yet.</p>
+                <p class="task-workspace-safety-note">Only selected clean file changes are copied to the registered project. Conflicts and unsupported entries cannot be applied.</p>
+                <div id="task-workspace-changes" class="task-workspace-changes"></div>
+              </section>
               <section class="task-detail-section">
                 <h4>Approval history</h4>
                 <ul id="task-approval-list" class="task-record-list"></ul>

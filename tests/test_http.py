@@ -33,6 +33,9 @@ class StaticAndHealthTests(unittest.TestCase):
             self.assertIn('id="task-create-run-button"', index.text)
             self.assertIn('id="task-start-runtime-button"', index.text)
             self.assertIn('id="task-stop-runtime-button"', index.text)
+            self.assertIn('id="task-workspace-review"', index.text)
+            self.assertIn('id="task-workspace-review-button"', index.text)
+            self.assertIn('id="task-workspace-apply-button"', index.text)
             self.assertIn('id="task-run-status"', index.text)
             self.assertIn('id="task-latest-run"', index.text)
             self.assertIn('id="task-run-timeline"', index.text)
@@ -57,6 +60,10 @@ class StaticAndHealthTests(unittest.TestCase):
             self.assertIn("function createIdempotencyKey()", panel_script)
             self.assertIn('"/api/tasks/" + taskId + "/runs"', panel_script)
             self.assertIn("async function createRun()", panel_script)
+            self.assertIn("function renderWorkspaceChanges(changes, review = null)", panel_script)
+            self.assertIn("async function reviewWorkspace()", panel_script)
+            self.assertIn("async function applyWorkspaceChanges()", panel_script)
+            self.assertIn("selected_paths:paths", panel_script)
             self.assertIn("function renderLatestRun(run)", panel_script)
             self.assertIn("run.started_at", panel_script)
             self.assertIn("run.ended_at", panel_script)
@@ -1076,6 +1083,34 @@ class WorkspaceHttpTests(unittest.TestCase):
         payload = response.json()
         self.assertTrue(payload["review_id"])
         self.assertIn("original.txt", {item["path"] for item in payload["changes"]["modified"]})
+
+    def test_workspace_review_and_apply_reject_running_runtime(self) -> None:
+        self.create_workspace()
+
+        class RunningRuntime:
+            def snapshot(self):
+                from types import SimpleNamespace
+                return SimpleNamespace(running=True)
+
+        class RuntimeManager:
+            def get(self, run_id):
+                return RunningRuntime()
+
+            def close_all(self):
+                return None
+
+        self.harness.server.runtime_manager = RuntimeManager()
+        review_path = f"/api/projects/{self.project_id}/workspaces/{self.run_id}/review"
+        response = self.harness.request("POST", review_path, body={})
+        self.assertEqual(response.status, 409, response.text)
+        self.assertEqual(response.json()["error"]["code"], "workspace_runtime_running")
+        apply_path = f"/api/projects/{self.project_id}/workspaces/{self.run_id}/apply"
+        response = self.harness.request(
+            "POST", apply_path,
+            body={"review_id": "a" * 32, "selected_paths": ["original.txt"]},
+        )
+        self.assertEqual(response.status, 409, response.text)
+        self.assertEqual(response.json()["error"]["code"], "workspace_runtime_running")
 
     def test_workspace_review_route_rejects_nonempty_body(self) -> None:
         self.create_workspace()
