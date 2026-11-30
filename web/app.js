@@ -48,6 +48,8 @@ const el = {
   viewerProject: document.querySelector("#viewer-project"),
   viewerTitle: document.querySelector("#viewer-title"),
   viewerMeta: document.querySelector("#viewer-meta"),
+  currentDocumentTab: document.querySelector("#current-document-tab"),
+  documentLanguage: document.querySelector("#document-language"),
   welcomePanel: document.querySelector("#welcome-panel"),
   fileContent: document.querySelector("#file-content"),
   viewerNote: document.querySelector("#viewer-note"),
@@ -543,6 +545,19 @@ function renderFiles() {
   }
 }
 
+function updateDocumentTab(path) {
+  if (!el.currentDocumentTab || !el.documentLanguage) return;
+  if (!path) {
+    el.currentDocumentTab.textContent = "Workspace overview";
+    el.documentLanguage.textContent = "HOME";
+    return;
+  }
+  const name = path.split("/").pop() || path;
+  const extension = name.includes(".") ? name.split(".").pop().toUpperCase() : "TEXT";
+  el.currentDocumentTab.textContent = name;
+  el.documentLanguage.textContent = extension.slice(0, 8);
+}
+
 async function openFile(path) {
   hideError();
   if (!state.selectedProject) {
@@ -567,6 +582,7 @@ async function openFile(path) {
     );
     if (token !== state.pollToken) return;
     state.currentFile = data.path;
+    updateDocumentTab(data.path);
     state.lastStat = stat;
     state.lastNotifiedStatSha = stat && stat.sha256 ? stat.sha256 : null;
     state.fileInfo = {
@@ -642,6 +658,7 @@ function resetViewer() {
   el.viewerNote.hidden = true;
   el.welcomePanel.hidden = false;
   state.currentFile = null;
+  updateDocumentTab(null);
   state.dirty = false;
   state.fileInfo = null;
   state.lastStat = null;
