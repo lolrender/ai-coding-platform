@@ -264,7 +264,7 @@ async function loadDetail() {
       : { runtime: { registered: false, running: false } };
     if (version !== detailVersion || selectedTaskId !== taskId || !project || project.id !== projectId) return;
     let workspaceChanges = null;
-    if (latestRun && runtimePage.runtime && runtimePage.runtime.registered) {
+    if (latestRun && latestRun.status !== "created") {
       try { workspaceChanges = await options.api("GET", "/api/projects/" + projectId + "/workspaces/" + latestRun.id + "/changes"); }
       catch (error) { if (!(error instanceof ApiError) || error.status !== 404) throw error; }
     }
@@ -441,20 +441,26 @@ async function stopRuntime() {
 
 async function reviewWorkspace() {
   const taskId=selectedTaskId; if(!taskId||!project||el.workspaceReviewButton.disabled)return;
-  const response=await options.api("GET","/api/tasks/"+taskId+"/runs"); const run=(response.runs||[])[0]; if(!run)return;
   setBusy(el.workspaceReviewButton,true);
-  try { const review=await options.api("POST","/api/projects/"+project.id+"/workspaces/"+run.id+"/review",{}); workspaceReviewId=review.review_id; renderWorkspaceChanges({unsupported_entries:[]},review); setText(el.workspaceSummary,"Review created · select clean changes to copy into the project."); }
-  catch(error){options.showError(error);} finally{setBusy(el.workspaceReviewButton,false);}
+  try {
+    const response=await options.api("GET","/api/tasks/"+taskId+"/runs"); const run=(response.runs||[])[0]; if(!run)return;
+    const review=await options.api("POST","/api/projects/"+project.id+"/workspaces/"+run.id+"/review",{});
+    workspaceReviewId=review.review_id; renderWorkspaceChanges({unsupported_entries:[]},review);
+    setText(el.workspaceSummary,"Review created · select clean changes to copy into the project.");
+  } catch(error){options.showError(error);} finally{setBusy(el.workspaceReviewButton,false);}
 }
 
 async function applyWorkspaceChanges() {
   const taskId=selectedTaskId, projectId=project&&project.id, paths=[...workspaceReviewPaths];
   if(!taskId||!projectId||!workspaceReviewId||!paths.length||el.workspaceApplyButton.disabled)return;
   if(!window.confirm("Apply "+paths.length+" selected workspace change(s) to the registered project?"))return;
-  const response=await options.api("GET","/api/tasks/"+taskId+"/runs"); const run=(response.runs||[])[0]; if(!run)return;
   setBusy(el.workspaceApplyButton,true);
-  try { const result=await options.api("POST","/api/projects/"+projectId+"/workspaces/"+run.id+"/apply",{review_id:workspaceReviewId,selected_paths:paths}); workspaceReviewId=null; workspaceReviewPaths=[]; setText(el.workspaceSummary,(result.paths_applied||[]).length+" selected path(s) applied."); }
-  catch(error){options.showError(error);} finally{setBusy(el.workspaceApplyButton,false);if(selectedTaskId===taskId)await loadDetail();}
+  try {
+    const response=await options.api("GET","/api/tasks/"+taskId+"/runs"); const run=(response.runs||[])[0]; if(!run)return;
+    const result=await options.api("POST","/api/projects/"+projectId+"/workspaces/"+run.id+"/apply",{review_id:workspaceReviewId,selected_paths:paths});
+    workspaceReviewId=null; workspaceReviewPaths=[];
+    setText(el.workspaceSummary,(result.paths_applied||[]).length+" selected path(s) applied.");
+  } catch(error){options.showError(error);} finally{setBusy(el.workspaceApplyButton,false);if(selectedTaskId===taskId)await loadDetail();}
 }
 async function addNote(event) {
   event.preventDefault();
