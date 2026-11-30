@@ -4,7 +4,7 @@
 **Repository:** `lolrender/ai-coding-platform` (private GitHub repository)  
 **Target:** Local-first, lightweight, dark-themed web platform for AI-assisted coding  
 **Primary hardware:** Arch Linux XFCE Chromebook, Intel Celeron N4020, approximately 4 GB RAM  
-**Latest merged application-code commit:** `db2393170db7e99cf33d32178f4d9b33e37e597c`
+**Latest merged application-code commit:** `e43e849fc1e9621cb047e5195cde26be6e7d0c88`
 
 ### Current delivery snapshot (2026-11-29)
 
@@ -19,7 +19,8 @@
 - **Completed:** M3.5B-1 — make provider-session attachment and the run's starting-to-planning transition one atomic database operation.
 - **Completed:** M3.5B-2 — add a session-bound MCP Streamable HTTP server over a private Unix socket, exposing only read-only workspace listing and UTF-8 file reading.
 - **Completed:** M3.5B-3A — add and test a fixed-destination TCP-to-Unix proxy that binds only to 127.0.0.1 and forwards to one private per-run MCP socket.
-- **Current increment:** M3.5B-3B — optionally start the per-run read-only MCP server from an explicit `ProjectFiles` instance and launch its fixed-destination proxy inside the existing Bubblewrap network namespace. The sandbox receives no provider credentials or MCP bearer token. A trusted application method exposes the per-run MCP URL/token pair for a later, separately reviewed OpenCode configuration step. The end-to-end namespace test must prove the MCP initialize/list/read flow works while host TCP listeners remain unreachable. OpenCode MCP configuration, task/run worker orchestration, browser controls, and reconnect/cancellation handling remain separate work. Real provider execution remains **NO-GO**.
+- **Completed:** M3.5B-3B — optionally start the per-run read-only MCP server from an explicit `ProjectFiles` instance and launch its fixed-destination proxy inside the existing Bubblewrap network namespace. The end-to-end namespace test proves MCP initialize/list/read through the proxy while host TCP listeners remain unreachable.
+- **Current increment:** M3.5B-3C — generate a private per-run OpenCode v1.19.4 config for the read-only MCP server, using the namespace-local Streamable HTTP endpoint and bearer header. The config is outside the project workspace, mode 0600 in a mode-0700 runtime directory, and selected with `OPENCODE_CONFIG`; the bearer token is never added to the child environment. Verify the exact pinned v1 schema and startup behavior without enabling prompt submission or provider egress. Real provider execution remains **NO-GO**.
 - **M4–M7:** not started. PTY terminal, additional providers, and cross-engine failover remain later milestones.
 
 The GitHub Actions workflow checks Python 3.14 compilation, browser-module syntax, and the full standard-library unittest suite. `AGENTS.md` is the concise, current guide for coding-agent sessions; this plan remains the formal milestone and safety contract.

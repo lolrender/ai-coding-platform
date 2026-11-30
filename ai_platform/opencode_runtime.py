@@ -154,6 +154,63 @@ class OpenCodeRuntime:
             listener.bind(("127.0.0.1", 0))
             return int(listener.getsockname()[1])
 
+    @staticmethod
+    def _write_mcp_opencode_config(path: Path, port: int, token: str) -> None:
+        """Write the per-run OpenCode MCP configuration outside the project workspace."""
+        if (
+            isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535
+            or not isinstance(token, str) or not token or len(token) > 256
+        ):
+            raise ValueError("The per-run MCP configuration is invalid.")
+        try:
+            parent = path.parent.lstat()
+        except OSError as exc:
+            raise OpenCodeRuntimeError("The private OpenCode config directory is unavailable.") from exc
+        if (
+            not stat.S_ISDIR(parent.st_mode)
+            or parent.st_uid != os.geteuid()
+            or stat.S_IMODE(parent.st_mode) != 0o700
+        ):
+            raise OpenCodeRuntimeError("The OpenCode config directory must be private and owned by this user.")
+
+        payload = {
+            "$schema": "https://opencode.ai/config.json",
+            "mcp": {
+                "platform": {
+                    "type": "remote",
+                    "url": f"http://127.0.0.1:{port}/mcp",
+                    "enabled": True,
+                    "headers": {"Authorization": f"Bearer {token}"},
+                    "oauth": False,
+                    "timeout": 5000,
+                }
+            },
+        }
+        encoded = (json.dumps(payload, separators=(",", ":"), ensure_ascii=True) + "\n").encode("utf-8")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        descriptor = os.open(path, flags, 0o600)
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+                raise OpenCodeRuntimeError("The OpenCode MCP config file is not private.")
+            view = memoryview(encoded)
+            while view:
+                written = os.write(descriptor, view)
+                if written <= 0:
+                    raise OSError("short write while creating OpenCode MCP config")
+                view = view[written:]
+            os.fsync(descriptor)
+        except BaseException:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            raise
+        finally:
+            os.close(descriptor)
+
     def start(
         self,
         executable: str | os.PathLike[str],
@@ -220,12 +277,21 @@ class OpenCodeRuntime:
                         daemon=True,
                     )
                     mcp_thread.start()
-                except (OSError, ValueError) as exc:
+                    self._write_mcp_opencode_config(config / "opencode.json", mcp_port, mcp_token)
+                except (OSError, ValueError, OpenCodeRuntimeError) as exc:
                     if mcp_server is not None:
-                        mcp_server.server_close()
+                        if mcp_thread is not None and mcp_thread.is_alive():
+                            mcp_server.close()
+                            mcp_thread.join(timeout=2)
+                        else:
+                            mcp_server.server_close()
                     temporary.cleanup()
                     raise OpenCodeRuntimeError("OpenCode MCP server could not be initialized safely.") from exc
             environment = build_sandbox_environment()
+            if mcp_socket_path is not None:
+                # The config file contains the per-run bearer token. Only its
+                # private path is passed in the environment, never the token.
+                environment["OPENCODE_CONFIG"] = "/run/ai-platform/config/opencode.json"
             bridge_path = Path(__file__).with_name("_opencode_bridge.py")
             try:
                 command = build_filesystem_sandbox_command(
