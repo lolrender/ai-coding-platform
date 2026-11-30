@@ -18,6 +18,11 @@ const el = {
   createRunButton: document.querySelector("#task-create-run-button"),
   startRuntimeButton: document.querySelector("#task-start-runtime-button"),
   stopRuntimeButton: document.querySelector("#task-stop-runtime-button"),
+  inspectWorkspaceButton: document.querySelector("#task-inspect-workspace-button"),
+  workspaceSection: document.querySelector("#task-workspace-section"),
+  workspaceState: document.querySelector("#task-workspace-state"),
+  workspaceSummary: document.querySelector("#task-workspace-summary"),
+  workspaceChanges: document.querySelector("#task-workspace-changes"),
   runStatus: document.querySelector("#task-run-status"),
   latestRun: document.querySelector("#task-latest-run"),
   runTimeline: document.querySelector("#task-run-timeline"),
@@ -203,6 +208,56 @@ function renderApprovals(approvals) {
   });
 }
 
+function renderWorkspace(workspace, changes) {
+  el.workspaceSection.hidden = false;
+  setText(el.workspaceState, workspace.state || "unknown");
+  setText(el.workspaceSummary, workspace.state === "ready"
+    ? String(workspace.file_count ?? 0) + " files · " + String(workspace.total_bytes ?? 0) + " bytes copied into a private run workspace. The registered project has not been changed."
+    : "Workspace needs recovery before it can be inspected safely.");
+  el.workspaceChanges.replaceChildren();
+  for (const [kind, label] of [["added", "Added"], ["modified", "Modified"], ["deleted", "Deleted"], ["unsupported_entries", "Unsupported"]]) {
+    const entries = Array.isArray(changes[kind]) ? changes[kind] : [];
+    const group = document.createElement("section");
+    group.className = "task-workspace-change-group";
+    group.append(makeRecord("strong", "task-record-heading", label + " (" + entries.length + ")"));
+    if (entries.length) {
+      const list = document.createElement("ul");
+      for (const entry of entries.slice(0, 100)) list.append(makeRecord("li", "task-workspace-path", entry.path || "Unknown path"));
+      group.append(list);
+    } else {
+      group.append(makeRecord("p", "task-record-empty", "No " + label.toLowerCase() + " paths."));
+    }
+    el.workspaceChanges.append(group);
+  }
+}
+
+async function inspectWorkspace() {
+  const taskId = selectedTaskId;
+  const projectId = project && project.id;
+  if (!taskId || !projectId || el.inspectWorkspaceButton.disabled) return;
+  setBusy(el.inspectWorkspaceButton, true);
+  try {
+    const runsResponse = await options.api("GET", "/api/tasks/" + taskId + "/runs");
+    const run = (runsResponse.runs || [])[0];
+    if (!run) return;
+    const base = "/api/projects/" + projectId + "/workspaces/" + run.id;
+    const workspace = await options.api("GET", base);
+    const changes = await options.api("GET", base + "/changes");
+    if (selectedTaskId === taskId && project && project.id === projectId) renderWorkspace(workspace, changes);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      el.workspaceSection.hidden = false;
+      setText(el.workspaceState, "not created");
+      setText(el.workspaceSummary, "Start OpenCode to create the isolated workspace for this run, then inspect it here.");
+      el.workspaceChanges.replaceChildren();
+      return;
+    }
+    options.showError(error);
+  } finally {
+    setBusy(el.inspectWorkspaceButton, false);
+  }
+}
+
 async function loadDetail() {
   const taskId = selectedTaskId;
   const projectId = project && project.id;
@@ -248,6 +303,8 @@ async function loadDetail() {
     const runtimeRunning = runtimePage.runtime && runtimePage.runtime.running === true;
     el.startRuntimeButton.disabled = !latestRun || latestRun.status !== "created" || runtimeRunning;
     el.stopRuntimeButton.disabled = !runtimeRunning;
+    el.inspectWorkspaceButton.disabled = !latestRun;
+    el.workspaceSection.hidden = true;
     setText(
       el.runStatus,
       task.status === "completed"
@@ -428,6 +485,9 @@ export function initTaskPanel(config) {
   });
   el.stopRuntimeButton.addEventListener("click", () => {
     void stopRuntime();
+  });
+  el.inspectWorkspaceButton.addEventListener("click", () => {
+    void inspectWorkspace();
   });
   el.refreshButton.addEventListener("click", () => {
     void refresh();

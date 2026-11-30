@@ -285,3 +285,32 @@
   flex-direction: column;
   gap: 0.1rem;
 }
+
+.task-workspace-section { grid-column: 1 / -1; }
+.task-workspace-changes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0.65rem;
+  margin-top: 0.75rem;
+}
+.task-workspace-change-group {
+  min-width: 0;
+  padding: 0.7rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.task-workspace-change-group ul {
+  display: grid;
+  gap: 0.3rem;
+  max-height: 9rem;
+  margin: 0.55rem 0 0;
+  padding-left: 1.1rem;
+  overflow: auto;
+}
+.task-workspace-path {
+  color: var(--muted);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}

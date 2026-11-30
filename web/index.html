@@ -196,6 +196,7 @@
                   <button id="task-create-run-button" type="button" class="secondary">Create run record</button>
                   <button id="task-start-runtime-button" type="button" class="secondary" disabled>Start OpenCode</button>
                   <button id="task-stop-runtime-button" type="button" class="ghost" disabled>Stop runtime</button>
+                  <button id="task-inspect-workspace-button" type="button" class="secondary" disabled>Inspect workspace</button>
                 </div>
                 <p id="task-run-status" class="task-run-status" role="status">Creating a run record does not launch an agent.</p>
                 <div class="task-latest-run" aria-live="polite">
@@ -208,6 +209,14 @@
               <section class="task-detail-section">
                 <h4>Approval history</h4>
                 <ul id="task-approval-list" class="task-record-list"></ul>
+              </section>
+              <section id="task-workspace-section" class="task-detail-section task-workspace-section" hidden>
+                <div class="task-section-heading">
+                  <h4>Isolated workspace</h4>
+                  <span id="task-workspace-state" class="task-event-status" role="status">Not inspected</span>
+                </div>
+                <p id="task-workspace-summary" class="task-run-status">Workspace details have not been loaded.</p>
+                <div id="task-workspace-changes" class="task-workspace-changes"></div>
               </section>
             </div>
           </section>
