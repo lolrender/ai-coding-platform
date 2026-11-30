@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import stat
@@ -9,7 +10,10 @@ import time
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from ai_platform.files import ProjectFiles
+from ai_platform.mcp_server import MCP_PROTOCOL_VERSION
 from ai_platform.opencode_runtime import OpenCodeRuntime, OpenCodeRuntimeError
 
 
@@ -180,6 +184,65 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         while process_running(guardian_pid) and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertFalse(process_running(guardian_pid), "guardian did not exit after cleanup")
+
+    def test_runtime_starts_and_stops_optional_read_only_mcp_service(self) -> None:
+        source = (
+            "import json, sys\\n"
+            "from http.server import BaseHTTPRequestHandler, HTTPServer\\n"
+            "port = int(sys.argv[sys.argv.index('--port') + 1])\\n"
+            "class Handler(BaseHTTPRequestHandler):\\n"
+            "    def do_GET(self):\\n"
+            "        body = json.dumps({'healthy': True, 'version': '1.2.3'}).encode()\\n"
+            "        self.send_response(200); self.send_header('Content-Length', str(len(body)))\\n"
+            "        self.end_headers(); self.wfile.write(body)\\n"
+            "    def log_message(self, *_): pass\\n"
+            "HTTPServer(('127.0.0.1', port), Handler).serve_forever()\\n"
+        )
+        self._write_executable(source)
+        (self.workspace / "visible.txt").write_text("workspace read only", encoding="utf-8")
+        files = ProjectFiles(
+            self.workspace, max_file_bytes=4096, max_dir_entries=100, max_path_length=4096
+        )
+        runtime = self.make_runtime()
+        mcp_socket = None
+        try:
+            runtime.start(self.executable, self.workspace, mcp_files=files)
+            runtime.wait_until_ready(timeout=5, poll_interval=0.02)
+            url, token = runtime.mcp_connection()
+            parsed = urlsplit(url)
+            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+            payload = json.dumps({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "runtime-test", "version": "1"},
+                },
+            })
+            connection.request(
+                "POST", parsed.path, body=payload,
+                headers={
+                    "Authorization": "Bearer " + token,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                },
+            )
+            response = connection.getresponse()
+            body = json.loads(response.read())
+            self.assertEqual(response.status, 200)
+            self.assertEqual(body["result"]["protocolVersion"], MCP_PROTOCOL_VERSION)
+            self.assertTrue(response.headers.get("Mcp-Session-Id"))
+            connection.close()
+            mcp_socket = Path(runtime._temporary.name) / "runtime" / "mcp.sock"
+            self.assertTrue(mcp_socket.exists())
+        finally:
+            runtime.close()
+        self.assertIsNotNone(mcp_socket)
+        self.assertFalse(mcp_socket.exists())
+        with self.assertRaises(OpenCodeRuntimeError):
+            runtime.mcp_connection()
 
     def test_wait_until_ready_requires_healthy_api(self) -> None:
         source = (

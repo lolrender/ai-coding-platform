@@ -71,6 +71,9 @@ def build_filesystem_sandbox_command(
     python_prefix: str | os.PathLike[str] | None = None,
     api_socket_path: str | os.PathLike[str] | None = None,
     internal_port: int | None = None,
+    mcp_bridge_script: str | os.PathLike[str] | None = None,
+    mcp_socket_path: str | os.PathLike[str] | None = None,
+    mcp_port: int | None = None,
 ) -> list[str]:
     """Build a fail-closed, filesystem-confined Linux command.
 
@@ -126,6 +129,18 @@ def build_filesystem_sandbox_command(
         or not isinstance(internal_port, int) or not 1 <= internal_port <= 65535
     ):
         raise SandboxUnavailable("Network isolation requires a private API bridge and interpreter.")
+    if (mcp_bridge_script is None) != (mcp_socket_path is None) or (
+        mcp_bridge_script is None
+    ) != (mcp_port is None):
+        raise SandboxUnavailable("MCP isolation requires a bridge module, private socket, and port together.")
+    if mcp_socket_path is not None and (
+        not network_isolated
+        or Path(mcp_socket_path) != runtime_path / "mcp.sock"
+        or isinstance(mcp_port, bool)
+        or not isinstance(mcp_port, int)
+        or not 1 <= mcp_port <= 65535
+    ):
+        raise SandboxUnavailable("The MCP bridge configuration is invalid.")
     command = [
         str(bwrap_path),
         "--die-with-parent",
@@ -201,6 +216,18 @@ def build_filesystem_sandbox_command(
         if binary_path.is_relative_to(Path("/usr")):
             command.extend(["--dir", "/opt", "--dir", "/opt/ai-platform"])
         command.extend(["--ro-bind", str(bridge_path), "/opt/ai-platform/bridge.py"])
+        if mcp_bridge_script is not None:
+            mcp_module_path = Path(mcp_bridge_script)
+            if not mcp_module_path.is_absolute() or mcp_module_path.is_symlink():
+                raise SandboxUnavailable("The MCP bridge module path must be absolute and must not be a symlink.")
+            try:
+                mcp_module_path = mcp_module_path.resolve(strict=True)
+                mcp_module_info = mcp_module_path.stat()
+            except (OSError, RuntimeError) as exc:
+                raise SandboxUnavailable("The MCP bridge module is unavailable.") from exc
+            if not stat.S_ISREG(mcp_module_info.st_mode):
+                raise SandboxUnavailable("The MCP bridge module must be a regular file.")
+            command.extend(["--ro-bind", str(mcp_module_path), "/opt/ai-platform/mcp_bridge.py"])
         if prefix_path.is_relative_to(Path("/usr")):
             sandbox_python = str(python_path)
         else:
@@ -215,6 +242,12 @@ def build_filesystem_sandbox_command(
             "--", sandbox_python, "-I", "-S", "/opt/ai-platform/bridge.py",
             "--socket", "/run/ai-platform/opencode.sock",
             "--port", str(internal_port),
+            *(
+                ["--mcp-socket", "/run/ai-platform/mcp.sock",
+                 "--mcp-port", str(mcp_port),
+                 "--mcp-bridge-module", "/opt/ai-platform/mcp_bridge.py"]
+                if mcp_socket_path is not None else []
+            ),
             "--", sandbox_executable, *arguments,
         ])
     else:
