@@ -59,7 +59,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "child_separator = command.index('--')\n"
             "command[child_separator + 1] = mapped(command[child_separator + 1])\n"
             "environment = os.environ.copy()\n"
-            "for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'TMPDIR'):\n"
+            "for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'TMPDIR', 'OPENCODE_CONFIG'):\n"
             "    if environment.get(key): environment[key] = mapped(environment[key])\n"
             "cwd = mapped(args[args.index('--chdir') + 1])\n"
             "os.chdir(cwd)\n"
@@ -234,6 +234,21 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         mcp_socket = None
         try:
             runtime.start(self.executable, self.workspace, mcp_files=files)
+            runtime_root = Path(runtime._temporary.name) / "runtime"
+            config_path = runtime_root / "config" / "opencode.json"
+            self.assertEqual(stat.S_IMODE(config_path.stat().st_mode), 0o600)
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                config["mcp"]["platform"],
+                {
+                    "type": "remote",
+                    "url": f"http://127.0.0.1:{runtime._mcp_port}/mcp",
+                    "enabled": True,
+                    "headers": {"Authorization": "Bearer " + runtime._mcp_token},
+                    "oauth": False,
+                    "timeout": 5000,
+                },
+            )
             try:
                 runtime.wait_until_ready(timeout=5, poll_interval=0.02)
             except OpenCodeRuntimeError as exc:
