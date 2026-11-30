@@ -224,7 +224,14 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         mcp_socket = None
         try:
             runtime.start(self.executable, self.workspace, mcp_files=files)
-            runtime.wait_until_ready(timeout=5, poll_interval=0.02)
+            try:
+                runtime.wait_until_ready(timeout=5, poll_interval=0.02)
+            except OpenCodeRuntimeError as exc:
+                snapshot = runtime.snapshot()
+                self.fail(
+                    f"{exc}; bridge stdout={snapshot.stdout!r}; "
+                    f"bridge stderr={snapshot.stderr!r}"
+                )
             url, token = runtime.mcp_connection()
             parsed = urlsplit(url)
             connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
