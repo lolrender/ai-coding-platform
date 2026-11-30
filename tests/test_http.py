@@ -1096,6 +1096,9 @@ class WorkspaceHttpTests(unittest.TestCase):
             def get(self, run_id):
                 return RunningRuntime()
 
+            def close_all(self):
+                return None
+
         self.harness.server.runtime_manager = RuntimeManager()
         review_path = f"/api/projects/{self.project_id}/workspaces/{self.run_id}/review"
         response = self.harness.request("POST", review_path, body={})
