@@ -1473,6 +1473,7 @@ function initWorkspaceViewSwitcher() {
   activate("explorer");
 }
 
+initWorkspaceViewSwitcher();
 void boot();
 
 async function boot() {
