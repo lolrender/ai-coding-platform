@@ -252,12 +252,12 @@ async function loadDetail() {
       el.runStatus,
       task.status === "completed"
         ? "This task is complete and cannot be run again."
-        : runIsActive
-          ? "An active or uncertain run already exists. Resolve it before creating another."
-          : runtimeRunning
-            ? "OpenCode is running in the isolated workspace. Provider prompts and external provider access are disabled."
-            : latestRun && latestRun.status === "created"
-              ? "Start the local OpenCode runtime in an isolated workspace. This does not submit a prompt or contact a provider."
+        : runtimeRunning
+          ? "OpenCode is running in the isolated workspace. Provider prompts and external provider access are disabled."
+          : latestRun && latestRun.status === "created"
+            ? "Start the local OpenCode runtime in an isolated workspace. This does not submit a prompt or contact a provider."
+            : runIsActive
+              ? "An active or uncertain run exists. Resolve it before creating another."
               : "Creating a run record does not start OpenCode. Start is available for a new run.",
     );
     renderApprovals(approvals);
@@ -358,12 +358,13 @@ async function createRun() {
 }
 
 async function startRuntime() {
-  const runsResponse = await options.api("GET", "/api/tasks/" + selectedTaskId + "/runs");
-  const run = (runsResponse.runs || [])[0];
-  if (!run || run.status !== "created" || el.startRuntimeButton.disabled) return;
   const taskId = selectedTaskId;
+  if (!taskId || el.startRuntimeButton.disabled) return;
   setBusy(el.startRuntimeButton, true);
   try {
+    const runsResponse = await options.api("GET", "/api/tasks/" + taskId + "/runs");
+    const run = (runsResponse.runs || [])[0];
+    if (!run || run.status !== "created") return;
     await options.api("POST", "/api/runs/" + run.id + "/runtime", {});
   } catch (error) {
     options.showError(error);
@@ -374,12 +375,13 @@ async function startRuntime() {
 }
 
 async function stopRuntime() {
-  const runsResponse = await options.api("GET", "/api/tasks/" + selectedTaskId + "/runs");
-  const run = (runsResponse.runs || [])[0];
-  if (!run || el.stopRuntimeButton.disabled) return;
   const taskId = selectedTaskId;
+  if (!taskId || el.stopRuntimeButton.disabled) return;
   setBusy(el.stopRuntimeButton, true);
   try {
+    const runsResponse = await options.api("GET", "/api/tasks/" + taskId + "/runs");
+    const run = (runsResponse.runs || [])[0];
+    if (!run) return;
     await options.api("DELETE", "/api/runs/" + run.id + "/runtime");
   } catch (error) {
     options.showError(error);
