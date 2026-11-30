@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from ai_platform.files import ProjectFiles
 from ai_platform.mcp_server import MCP_PROTOCOL_VERSION
 from ai_platform.opencode_runtime import OpenCodeRuntime, OpenCodeRuntimeError
+from ai_platform.opencode import OpenCodeHTTPClient
 
 
 class OpenCodeRuntimeTests(unittest.TestCase):
@@ -215,24 +216,98 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         runtime.close()
 
     def test_runtime_starts_and_stops_optional_read_only_mcp_service(self) -> None:
-        source = (
-            "import json, os, sys\n"
-            "from pathlib import Path\n"
-            "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
-            "config_path = os.environ.get('OPENCODE_CONFIG')\n"
-            "if not config_path: raise SystemExit('OpenCode MCP config path was not set')\n"
-            "config = json.loads(Path(config_path).read_text(encoding='utf-8'))\n"
-            "if config.get('mcp', {}).get('platform', {}).get('type') != 'remote': raise SystemExit('OpenCode MCP config was not loaded')\n"
-            "if any('Bearer ' in value for value in os.environ.values()): raise SystemExit('MCP bearer token leaked into child environment')\n"
-            "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
-            "class Handler(BaseHTTPRequestHandler):\n"
-            "    def do_GET(self):\n"
-            "        body = json.dumps({'healthy': True, 'version': '1.2.3'}).encode()\n"
-            "        self.send_response(200); self.send_header('Content-Length', str(len(body)))\n"
-            "        self.end_headers(); self.wfile.write(body)\n"
-            "    def log_message(self, *_): pass\n"
-            "HTTPServer(('127.0.0.1', port), Handler).serve_forever()\n"
-        )
+        source = """import http.client
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+config_path = os.environ.get("OPENCODE_CONFIG")
+if not config_path:
+    raise SystemExit("OpenCode MCP config path was not set")
+config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+mcp = config.get("mcp", {}).get("platform", {})
+if mcp.get("type") != "remote" or mcp.get("enabled") is not True:
+    raise SystemExit("OpenCode MCP config was not loaded")
+if any("Bearer " in value for value in os.environ.values()):
+    raise SystemExit("MCP bearer token leaked into child environment")
+
+parsed = urlsplit(mcp["url"])
+headers = {
+    "Authorization": mcp["headers"]["Authorization"],
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream",
+}
+connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+
+
+def mcp_post(message, session_id=None):
+    request_headers = dict(headers)
+    if session_id:
+        request_headers.update({
+            "Mcp-Session-Id": session_id,
+            "MCP-Protocol-Version": "2025-11-25",
+        })
+    connection.request("POST", parsed.path, body=json.dumps(message), headers=request_headers)
+    response = connection.getresponse()
+    body = response.read()
+    return response.status, response.getheader("Mcp-Session-Id"), json.loads(body) if body else None
+
+
+status, session_id, initialized = mcp_post({
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {},
+        "clientInfo": {"name": "opencode-v1-test", "version": "1.19.4"},
+    },
+})
+if status != 200 or not session_id or initialized["result"]["protocolVersion"] != "2025-11-25":
+    raise SystemExit("OpenCode MCP initialization failed")
+status, _, _ = mcp_post(
+    {"jsonrpc": "2.0", "method": "notifications/initialized"}, session_id
+)
+if status != 202:
+    raise SystemExit("OpenCode MCP initialized notification failed")
+status, _, listed = mcp_post(
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, session_id
+)
+names = sorted(item["name"] for item in listed["result"]["tools"])
+if status != 200 or names != ["list_workspace_files", "read_workspace_file"]:
+    raise SystemExit("OpenCode MCP tool catalog is not the expected read-only set")
+connection.close()
+
+port = int(sys.argv[sys.argv.index("--port") + 1])
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/global/health":
+            body = {"healthy": True, "version": "1.19.4"}
+        elif self.path == "/mcp":
+            body = {"platform": {"status": "connected"}}
+        elif self.path == "/experimental/tool/ids":
+            body = ["platform_list_workspace_files", "platform_read_workspace_file"]
+        else:
+            self.send_error(404)
+            return
+        encoded = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def log_message(self, *_):
+        pass
+
+
+HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"""
         self._write_executable(source)
         (self.workspace / "visible.txt").write_text("workspace read only", encoding="utf-8")
         files = ProjectFiles(
@@ -266,33 +341,12 @@ class OpenCodeRuntimeTests(unittest.TestCase):
                     f"{exc}; bridge stdout={snapshot.stdout!r}; "
                     f"bridge stderr={snapshot.stderr!r}"
                 )
-            url, token = runtime.mcp_connection()
-            parsed = urlsplit(url)
-            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
-            payload = json.dumps({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": {},
-                    "clientInfo": {"name": "runtime-test", "version": "1"},
-                },
-            })
-            connection.request(
-                "POST", parsed.path, body=payload,
-                headers={
-                    "Authorization": "Bearer " + token,
-                    "Content-Type": "application/json",
-                    "Accept": "application/json, text/event-stream",
-                },
+            client = OpenCodeHTTPClient(unix_socket_path=runtime.api_socket_path(), timeout=3)
+            client.verify_mcp_connected("platform")
+            self.assertEqual(
+                client.tool_ids(),
+                frozenset({"platform_list_workspace_files", "platform_read_workspace_file"}),
             )
-            response = connection.getresponse()
-            body = json.loads(response.read())
-            self.assertEqual(response.status, 200)
-            self.assertEqual(body["result"]["protocolVersion"], MCP_PROTOCOL_VERSION)
-            self.assertTrue(response.headers.get("Mcp-Session-Id"))
-            connection.close()
             mcp_socket = Path(runtime._temporary.name) / "runtime" / "mcp" / "mcp.sock"
             self.assertTrue(mcp_socket.exists())
         finally:
