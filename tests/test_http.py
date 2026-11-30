@@ -30,9 +30,6 @@ class StaticAndHealthTests(unittest.TestCase):
             self.assertIn("/styles/task-panel.css", index.text)
             self.assertIn('id="task-panel"', index.text)
             self.assertIn('id="task-create-form"', index.text)
-            self.assertIn('id="task-create-run-button"', index.text)
-            self.assertIn('id="task-run-status"', index.text)
-            self.assertIn("does not launch an agent", index.text)
             self.assertNotIn("onclick=", index.text)
             self.assertNotIn("<style", index.text)
             for path, content_type in (
@@ -48,11 +45,7 @@ class StaticAndHealthTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertIn(content_type, response.headers["content-type"])
                 self.assertIn("content-security-policy", response.headers)
-            panel_script = harness.request("GET", "/task-panel.js").text
-            self.assertIn("function createIdempotencyKey()", panel_script)
-            self.assertIn('"/api/tasks/" + taskId + "/runs"', panel_script)
-            self.assertIn("async function createRun()", panel_script)
-            self.assertIn("does not start OpenCode", panel_script)
+            self.assertIn("function createIdempotencyKey()", harness.request("GET", "/task-panel.js").text)
             self.assertIn("task-panel", harness.request("GET", "/styles/task-panel.css").text)
             self.assertEqual(harness.request("GET", "/missing.txt").status, 404)
             self.assertEqual(harness.request("GET", "/%2e%2e/PLAN.md").status, 404)

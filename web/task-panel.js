@@ -284,16 +284,16 @@ async function createRun() {
   const taskId = selectedTaskId;
   if (!taskId || el.createRunButton.disabled) return;
   setBusy(el.createRunButton, true);
+  let created = false;
   try {
     await options.api("POST", "/api/tasks/" + taskId + "/runs", {});
-    if (selectedTaskId === taskId) await loadDetail();
-    await refresh();
+    created = true;
   } catch (error) {
     options.showError(error);
   } finally {
     setBusy(el.createRunButton, false);
-    if (selectedTaskId === taskId) await loadDetail();
   }
+  if (created && selectedTaskId === taskId) await refresh();
 }
 
 async function addNote(event) {

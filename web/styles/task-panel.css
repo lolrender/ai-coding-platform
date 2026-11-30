@@ -149,24 +149,6 @@
   overflow-wrap: anywhere;
 }
 
-.task-section-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.65rem;
-  margin-bottom: 0.65rem;
-}
-
-.task-section-heading h4 {
-  margin: 0;
-}
-
-.task-run-status {
-  margin-bottom: 0.7rem;
-  color: var(--muted);
-  font-size: 0.75rem;
-}
-
 .task-detail-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
