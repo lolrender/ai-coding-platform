@@ -280,7 +280,11 @@ class OpenCodeRuntime:
                     self._write_mcp_opencode_config(config / "opencode.json", mcp_port, mcp_token)
                 except (OSError, ValueError, OpenCodeRuntimeError) as exc:
                     if mcp_server is not None:
-                        mcp_server.server_close()
+                        if mcp_thread is not None and mcp_thread.is_alive():
+                            mcp_server.close()
+                            mcp_thread.join(timeout=2)
+                        else:
+                            mcp_server.server_close()
                     temporary.cleanup()
                     raise OpenCodeRuntimeError("OpenCode MCP server could not be initialized safely.") from exc
             environment = build_sandbox_environment()

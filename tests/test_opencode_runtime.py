@@ -244,6 +244,7 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             runtime.start(self.executable, self.workspace, mcp_files=files)
             runtime_root = Path(runtime._temporary.name) / "runtime"
             config_path = runtime_root / "config" / "opencode.json"
+            self.assertEqual(stat.S_IMODE(config_path.parent.stat().st_mode), 0o700)
             self.assertEqual(stat.S_IMODE(config_path.stat().st_mode), 0o600)
             config = json.loads(config_path.read_text(encoding="utf-8"))
             self.assertEqual(
