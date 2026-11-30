@@ -145,12 +145,29 @@ class MCPHTTPServerTests(unittest.TestCase):
         self.assertTrue(response["result"]["isError"])
 
     def test_requires_bearer_authentication(self) -> None:
-        connection = _UnixHTTPConnection(self.socket_path)
-        connection.request("POST", "/mcp", body=b'{}', headers={"Content-Type": "application/json"})
-        response = connection.getresponse()
-        self.assertEqual(response.status, 401)
-        response.read()
-        connection.close()
+        last_error: OSError | None = None
+        for _attempt in range(3):
+            connection = _UnixHTTPConnection(self.socket_path)
+            try:
+                connection.request(
+                    "POST",
+                    "/mcp",
+                    body=b'{}',
+                    headers={
+                        "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream",
+                        "Connection": "close",
+                    },
+                )
+                response = connection.getresponse()
+                self.assertEqual(response.status, 401)
+                response.read()
+                return
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError) as exc:
+                last_error = exc
+            finally:
+                connection.close()
+        self.fail(f"Unauthenticated MCP request could not reach the server: {last_error}")
 
     def test_rejects_non_loopback_origin(self) -> None:
         status, _response, _headers = self._request(
