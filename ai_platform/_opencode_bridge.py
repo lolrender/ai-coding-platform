@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import importlib.util
 import os
 import select
 import socket
@@ -73,7 +74,7 @@ class _UnixBridgeServer(socketserver.ThreadingUnixStreamServer):
         super().__init__(path, _BridgeHandler)
 
 
-def _parse_args() -> tuple[str, int, list[str]]:
+def _parse_args() -> tuple[str, int, str | None, int | None, str | None, list[str]]:
     try:
         separator = sys.argv.index("--")
     except ValueError as exc:
@@ -81,21 +82,47 @@ def _parse_args() -> tuple[str, int, list[str]]:
     parser = argparse.ArgumentParser()
     parser.add_argument("--socket", required=True)
     parser.add_argument("--port", required=True, type=int)
+    parser.add_argument("--mcp-socket")
+    parser.add_argument("--mcp-port", type=int)
+    parser.add_argument("--mcp-bridge-module")
     options = parser.parse_args(sys.argv[1:separator])
     command = sys.argv[separator + 1:]
     socket_path = Path(options.socket)
+    mcp_values = (options.mcp_socket, options.mcp_port, options.mcp_bridge_module)
+    if any(value is not None for value in mcp_values) and not all(value is not None for value in mcp_values):
+        raise ValueError("incomplete MCP bridge configuration")
     if (
         not command or not 1 <= options.port <= 65535
         or not socket_path.is_absolute() or socket_path.name != "opencode.sock"
         or not socket_path.parent.is_dir()
+        or (options.mcp_socket is not None and (
+            options.mcp_socket != "/run/ai-platform/mcp/mcp.sock"
+            or isinstance(options.mcp_port, bool)
+            or not isinstance(options.mcp_port, int)
+            or not 1 <= options.mcp_port <= 65535
+            or options.mcp_bridge_module != "/opt/ai-platform/mcp_bridge.py"
+        ))
     ):
         raise ValueError("invalid OpenCode bridge configuration")
-    return str(socket_path), options.port, command
+    return str(socket_path), options.port, options.mcp_socket, options.mcp_port, options.mcp_bridge_module, command
 
 
 def main() -> int:
-    socket_path, port, command = _parse_args()
+    socket_path, port, mcp_socket, mcp_port, mcp_module, command = _parse_args()
     _enable_loopback()
+    mcp_proxy = None
+    mcp_thread: threading.Thread | None = None
+    if mcp_socket is not None and mcp_port is not None and mcp_module is not None:
+        spec = importlib.util.spec_from_file_location("platform_mcp_bridge", mcp_module)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("MCP bridge module could not be loaded")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        mcp_proxy = module.create_mcp_loopback_proxy(mcp_socket, mcp_port)
+        mcp_thread = threading.Thread(
+            target=mcp_proxy.serve_forever, name="opencode-mcp-loopback", daemon=True
+        )
+        mcp_thread.start()
     path = Path(socket_path)
     if path.exists() or path.is_symlink():
         raise RuntimeError("refusing to replace an existing bridge socket path")
@@ -145,6 +172,11 @@ def main() -> int:
         server.server_close()
         if server_thread is not None:
             server_thread.join(timeout=2.0)
+        if mcp_proxy is not None:
+            mcp_proxy.shutdown()
+            mcp_proxy.server_close()
+        if mcp_thread is not None:
+            mcp_thread.join(timeout=2.0)
         try:
             path.unlink()
         except FileNotFoundError:

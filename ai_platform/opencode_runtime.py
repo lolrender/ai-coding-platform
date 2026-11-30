@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import secrets
 import signal
 import socket
 import stat
@@ -14,6 +15,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .files import ProjectFiles
+from .mcp_server import MCPHTTPServer
 from .opencode import OpenCodeError, OpenCodeHealth, OpenCodeHTTPClient
 from .opencode_sandbox import (
     SandboxUnavailable,
@@ -63,6 +66,10 @@ class OpenCodeRuntime:
     _temporary: tempfile.TemporaryDirectory[str] | None = field(default=None, init=False, repr=False)
     _port: int | None = field(default=None, init=False, repr=False)
     _socket_path: Path | None = field(default=None, init=False, repr=False)
+    _mcp_server: MCPHTTPServer | None = field(default=None, init=False, repr=False)
+    _mcp_thread: threading.Thread | None = field(default=None, init=False, repr=False)
+    _mcp_token: str | None = field(default=None, init=False, repr=False)
+    _mcp_port: int | None = field(default=None, init=False, repr=False)
     _child_pid: int | None = field(default=None, init=False, repr=False)
     _stdout: bytearray = field(default_factory=bytearray, init=False, repr=False)
     _stderr: bytearray = field(default_factory=bytearray, init=False, repr=False)
@@ -151,6 +158,8 @@ class OpenCodeRuntime:
         self,
         executable: str | os.PathLike[str],
         workspace: str | os.PathLike[str],
+        *,
+        mcp_files: ProjectFiles | None = None,
     ) -> RuntimeSnapshot:
         with self._lock:
             if self._closed:
@@ -158,8 +167,17 @@ class OpenCodeRuntime:
             if self._process is not None:
                 raise OpenCodeRuntimeError("This OpenCode runtime has already been started.")
 
+            if mcp_files is not None and not isinstance(mcp_files, ProjectFiles):
+                raise ValueError("OpenCode MCP access requires a ProjectFiles instance.")
             binary = self._validated_executable(executable)
             working_directory = self._validated_directory(workspace, "workspace")
+            if mcp_files is not None:
+                try:
+                    mcp_root = Path(mcp_files.root).resolve(strict=True)
+                except (OSError, RuntimeError) as exc:
+                    raise ValueError("The MCP workspace root is unavailable.") from exc
+                if mcp_root != working_directory:
+                    raise ValueError("The MCP workspace root must match the isolated workspace.")
             try:
                 bwrap = resolve_bwrap(self.bwrap_executable)
                 systemd_run = resolve_systemd_run(self.systemd_run_executable)
@@ -181,6 +199,32 @@ class OpenCodeRuntime:
 
             port = self._available_loopback_port()
             socket_path = runtime_root / "opencode.sock"
+            mcp_socket_path: Path | None = None
+            mcp_token: str | None = None
+            mcp_port: int | None = None
+            mcp_server: MCPHTTPServer | None = None
+            mcp_thread: threading.Thread | None = None
+            if mcp_files is not None:
+                mcp_socket_dir = runtime_root / "mcp"
+                mcp_socket_dir.mkdir(mode=0o700)
+                mcp_socket_path = mcp_socket_dir / "mcp.sock"
+                mcp_token = secrets.token_urlsafe(32)
+                mcp_port = self._available_loopback_port()
+                while mcp_port == port:
+                    mcp_port = self._available_loopback_port()
+                try:
+                    mcp_server = MCPHTTPServer(mcp_socket_path, mcp_token, mcp_files)
+                    mcp_thread = threading.Thread(
+                        target=mcp_server.serve_forever,
+                        name="opencode-mcp-server",
+                        daemon=True,
+                    )
+                    mcp_thread.start()
+                except (OSError, ValueError) as exc:
+                    if mcp_server is not None:
+                        mcp_server.server_close()
+                    temporary.cleanup()
+                    raise OpenCodeRuntimeError("OpenCode MCP server could not be initialized safely.") from exc
             environment = build_sandbox_environment()
             bridge_path = Path(__file__).with_name("_opencode_bridge.py")
             try:
@@ -202,8 +246,18 @@ class OpenCodeRuntime:
                     python_prefix=Path(sys.prefix).resolve(strict=True),
                     api_socket_path=socket_path,
                     internal_port=port,
+                    mcp_bridge_script=(
+                        Path(__file__).with_name("_mcp_loopback_bridge.py")
+                        if mcp_socket_path is not None else None
+                    ),
+                    mcp_socket_path=mcp_socket_path,
+                    mcp_port=mcp_port,
                 )
-            except (SandboxUnavailable, OSError) as exc:
+            except (SandboxUnavailable, OSError, ValueError) as exc:
+                if mcp_server is not None:
+                    mcp_server.close()
+                if mcp_thread is not None:
+                    mcp_thread.join(timeout=2)
                 temporary.cleanup()
                 raise OpenCodeRuntimeError(
                     "OpenCode cannot start because its network/filesystem sandbox could not be built."
@@ -282,6 +336,10 @@ class OpenCodeRuntime:
                     if "guardian" in locals() and guardian.poll() is None:
                         guardian.kill()
                         guardian.wait()
+                if mcp_server is not None:
+                    mcp_server.close()
+                if mcp_thread is not None:
+                    mcp_thread.join(timeout=2)
                 temporary.cleanup()
                 if isinstance(exc, OpenCodeRuntimeError):
                     raise
@@ -294,6 +352,10 @@ class OpenCodeRuntime:
             self._child_pid = child_pid
             self._port = port
             self._socket_path = socket_path
+            self._mcp_server = mcp_server
+            self._mcp_thread = mcp_thread
+            self._mcp_token = mcp_token
+            self._mcp_port = mcp_port
             assert guardian.stdout is not None
             assert guardian.stderr is not None
             self._threads = [
@@ -410,6 +472,30 @@ class OpenCodeRuntime:
                 raise OpenCodeRuntimeError("OpenCode server process is not running.")
             return self._socket_path
 
+    def mcp_connection(self) -> tuple[str, str]:
+        """Return the sandbox-local MCP URL and its per-run bearer token."""
+        with self._lock:
+            if (
+                self._process is None or self._process.poll() is not None
+                or self._mcp_server is None or self._mcp_port is None
+                or self._mcp_token is None
+            ):
+                raise OpenCodeRuntimeError("OpenCode MCP access is not enabled for this runtime.")
+            return f"http://127.0.0.1:{self._mcp_port}/mcp", self._mcp_token
+
+    def _stop_mcp_server(self) -> None:
+        with self._lock:
+            server = self._mcp_server
+            thread = self._mcp_thread
+            self._mcp_server = None
+            self._mcp_thread = None
+            self._mcp_token = None
+            self._mcp_port = None
+        if server is not None:
+            server.close()
+        if thread is not None:
+            thread.join(timeout=2)
+
     def wait(self, timeout: float | None = None) -> RuntimeSnapshot:
         with self._lock:
             process = self._process
@@ -421,6 +507,7 @@ class OpenCodeRuntime:
             raise
         for thread in self._threads:
             thread.join(timeout=1)
+        self._stop_mcp_server()
         return self.snapshot()
 
     def stop(self) -> RuntimeSnapshot:
@@ -456,6 +543,7 @@ class OpenCodeRuntime:
             process.wait(timeout=grace + 1.0)
         for thread in self._threads:
             thread.join(timeout=1)
+        self._stop_mcp_server()
         return self.snapshot()
 
     def close(self) -> None:
@@ -465,6 +553,7 @@ class OpenCodeRuntime:
             process = self._process
         if process is not None:
             self.stop()
+        self._stop_mcp_server()
         with self._lock:
             for thread in self._threads:
                 thread.join(timeout=1)

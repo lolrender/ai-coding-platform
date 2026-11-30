@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import stat
@@ -9,7 +10,10 @@ import time
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from ai_platform.files import ProjectFiles
+from ai_platform.mcp_server import MCP_PROTOCOL_VERSION
 from ai_platform.opencode_runtime import OpenCodeRuntime, OpenCodeRuntimeError
 
 
@@ -23,7 +27,8 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         self.fake_bwrap = self.root / "bwrap-test-double"
         self.fake_bwrap.write_text(
             f"#!{sys.executable}\n"
-            "import os, sys\n"
+            "import os, sys, tempfile\n"
+            "from pathlib import Path\n"
             "args = sys.argv[1:]\n"
             "mounts = {}\n"
             "for index, value in enumerate(args[:-2]):\n"
@@ -35,7 +40,24 @@ class OpenCodeRuntimeTests(unittest.TestCase):
             "            return source + path[len(target):]\n"
             "    return path\n"
             "separator = args.index('--')\n"
-            "command = [mapped(value) for value in args[separator + 1:]]\n"
+            "command = args[separator + 1:]\n"
+            "command[0] = mapped(command[0])\n"
+            "command[3] = mapped(command[3])\n"
+            "for option in ('--socket', '--mcp-socket', '--mcp-bridge-module'):\n"
+            "    if option in command:\n"
+            "        option_index = command.index(option)\n"
+            "        command[option_index + 1] = mapped(command[option_index + 1])\n"
+            "if '--mcp-socket' in command:\n"
+            "    bridge_source = Path(command[3]).read_text(encoding='utf-8')\n"
+            "    socket_path = command[command.index('--mcp-socket') + 1]\n"
+            "    module_path = command[command.index('--mcp-bridge-module') + 1]\n"
+            "    bridge_source = bridge_source.replace('\\\"/run/ai-platform/mcp/mcp.sock\\\"', repr(socket_path))\n"
+            "    bridge_source = bridge_source.replace('\\\"/opt/ai-platform/mcp_bridge.py\\\"', repr(module_path))\n"
+            "    descriptor, bridge_copy = tempfile.mkstemp(prefix='opencode-bridge-test-', suffix='.py')\n"
+            "    with os.fdopen(descriptor, 'w', encoding='utf-8') as stream: stream.write(bridge_source)\n"
+            "    command[3] = bridge_copy\n"
+            "child_separator = command.index('--')\n"
+            "command[child_separator + 1] = mapped(command[child_separator + 1])\n"
             "environment = os.environ.copy()\n"
             "for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'TMPDIR'):\n"
             "    if environment.get(key): environment[key] = mapped(environment[key])\n"
@@ -180,6 +202,81 @@ class OpenCodeRuntimeTests(unittest.TestCase):
         while process_running(guardian_pid) and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertFalse(process_running(guardian_pid), "guardian did not exit after cleanup")
+
+    def test_runtime_rejects_mcp_files_for_a_different_workspace(self) -> None:
+        other = self.root / "other-workspace"
+        other.mkdir()
+        files = ProjectFiles(other, max_file_bytes=1024, max_dir_entries=100, max_path_length=4096)
+        runtime = self.make_runtime()
+        with self.assertRaisesRegex(ValueError, "must match the isolated workspace"):
+            runtime.start(self.executable, self.workspace, mcp_files=files)
+        runtime.close()
+
+    def test_runtime_starts_and_stops_optional_read_only_mcp_service(self) -> None:
+        source = (
+            "import json, sys\n"
+            "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+            "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
+            "class Handler(BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        body = json.dumps({'healthy': True, 'version': '1.2.3'}).encode()\n"
+            "        self.send_response(200); self.send_header('Content-Length', str(len(body)))\n"
+            "        self.end_headers(); self.wfile.write(body)\n"
+            "    def log_message(self, *_): pass\n"
+            "HTTPServer(('127.0.0.1', port), Handler).serve_forever()\n"
+        )
+        self._write_executable(source)
+        (self.workspace / "visible.txt").write_text("workspace read only", encoding="utf-8")
+        files = ProjectFiles(
+            self.workspace, max_file_bytes=4096, max_dir_entries=100, max_path_length=4096
+        )
+        runtime = self.make_runtime()
+        mcp_socket = None
+        try:
+            runtime.start(self.executable, self.workspace, mcp_files=files)
+            try:
+                runtime.wait_until_ready(timeout=5, poll_interval=0.02)
+            except OpenCodeRuntimeError as exc:
+                snapshot = runtime.snapshot()
+                self.fail(
+                    f"{exc}; bridge stdout={snapshot.stdout!r}; "
+                    f"bridge stderr={snapshot.stderr!r}"
+                )
+            url, token = runtime.mcp_connection()
+            parsed = urlsplit(url)
+            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+            payload = json.dumps({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "runtime-test", "version": "1"},
+                },
+            })
+            connection.request(
+                "POST", parsed.path, body=payload,
+                headers={
+                    "Authorization": "Bearer " + token,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                },
+            )
+            response = connection.getresponse()
+            body = json.loads(response.read())
+            self.assertEqual(response.status, 200)
+            self.assertEqual(body["result"]["protocolVersion"], MCP_PROTOCOL_VERSION)
+            self.assertTrue(response.headers.get("Mcp-Session-Id"))
+            connection.close()
+            mcp_socket = Path(runtime._temporary.name) / "runtime" / "mcp" / "mcp.sock"
+            self.assertTrue(mcp_socket.exists())
+        finally:
+            runtime.close()
+        self.assertIsNotNone(mcp_socket)
+        self.assertFalse(mcp_socket.exists())
+        with self.assertRaises(OpenCodeRuntimeError):
+            runtime.mcp_connection()
 
     def test_wait_until_ready_requires_healthy_api(self) -> None:
         source = (
