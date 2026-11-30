@@ -112,6 +112,36 @@
           </footer>
         </aside>
 
+        <aside class="assistant-panel" aria-label="AI assistant">
+          <div class="assistant-panel-head">
+            <div>
+              <p class="assistant-eyebrow">WORKSPACE ASSISTANT</p>
+              <h2>AI Assistant</h2>
+            </div>
+            <span class="assistant-status">Unavailable</span>
+          </div>
+          <div class="assistant-empty-state">
+            <div class="assistant-orbit" aria-hidden="true"><span>AI</span></div>
+            <h3>Ready when execution is enabled</h3>
+            <p>This workspace can browse files, edit code, save changes, and manage task plans. Sending prompts to an AI provider is not enabled yet.</p>
+          </div>
+          <div class="assistant-context">
+            <h3>Current safeguards</h3>
+            <ul>
+              <li>Local project access only</li>
+              <li>Explicit save and review actions</li>
+              <li>Workspace changes require approval</li>
+              <li>No provider credentials or prompt egress</li>
+            </ul>
+          </div>
+          <div class="assistant-composer" aria-disabled="true">
+            <label for="assistant-prompt-placeholder">Message</label>
+            <textarea id="assistant-prompt-placeholder" rows="3" placeholder="AI prompting is not available yet." disabled></textarea>
+            <button type="button" class="primary" disabled>Send message</button>
+            <p>Provider execution is intentionally disabled.</p>
+          </div>
+        </aside>
+
         <section class="viewer">
           <header class="viewer-head">
             <div>
@@ -124,6 +154,14 @@
               <span id="viewer-meta" class="viewer-meta"></span>
             </div>
           </header>
+          <div class="editor-tabs" aria-label="Open documents">
+            <div class="editor-tab active" aria-current="page">
+              <span class="editor-tab-dot" aria-hidden="true"></span>
+              <span id="current-document-tab" class="editor-tab-name">Workspace overview</span>
+              <span id="document-language" class="editor-tab-language">HOME</span>
+            </div>
+            <span class="editor-tabs-hint">Local workspace</span>
+          </div>
           <div id="welcome-panel" class="welcome-panel">
             <p>Select a registered project, then choose a text file to read, or open a task to review its plan and history.</p>
           </div>
