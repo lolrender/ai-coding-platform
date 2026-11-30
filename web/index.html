@@ -48,6 +48,11 @@
             <div class="section-heading">
               <h2>Projects</h2>
             </div>
+            <nav class="workspace-view-switcher" role="tablist" aria-label="Workspace views">
+              <button type="button" class="workspace-view-tab active" role="tab" aria-selected="true" data-workspace-view="explorer">Explorer</button>
+              <button type="button" class="workspace-view-tab" role="tab" aria-selected="false" data-workspace-view="tasks">Tasks</button>
+              <button type="button" class="workspace-view-tab" role="tab" aria-selected="false" data-workspace-view="history">History</button>
+            </nav>
             <ul id="project-list" class="project-list"></ul>
             <p id="project-empty" class="empty-note">No projects registered yet.</p>
             <form id="project-form" class="project-form">

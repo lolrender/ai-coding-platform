@@ -1444,6 +1444,36 @@ if (el.conflictCancel) {
   el.conflictCancel.addEventListener("click", () => hideConflict());
 }
 
+function initWorkspaceViewSwitcher() {
+  const tabs = Array.from(document.querySelectorAll("[data-workspace-view]"));
+  if (!tabs.length || !el.appView) return;
+  const allowed = new Set(["explorer", "tasks", "history"]);
+  function activate(view) {
+    if (!allowed.has(view)) return;
+    el.appView.dataset.workspaceView = view;
+    for (const tab of tabs) {
+      const active = tab.dataset.workspaceView === view;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+      tab.tabIndex = active ? 0 : -1;
+    }
+  }
+  for (const tab of tabs) {
+    tab.addEventListener("click", () => activate(tab.dataset.workspaceView));
+    tab.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const current = tabs.indexOf(tab);
+      const delta = event.key === "ArrowRight" ? 1 : -1;
+      const next = tabs[(current + delta + tabs.length) % tabs.length];
+      activate(next.dataset.workspaceView);
+      next.focus();
+    });
+  }
+  activate("explorer");
+}
+
+initWorkspaceViewSwitcher();
 void boot();
 
 async function boot() {
