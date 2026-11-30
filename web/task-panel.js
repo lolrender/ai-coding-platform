@@ -17,6 +17,8 @@ const el = {
   runs: document.querySelector("#task-run-list"),
   createRunButton: document.querySelector("#task-create-run-button"),
   runStatus: document.querySelector("#task-run-status"),
+  latestRun: document.querySelector("#task-latest-run"),
+  runTimeline: document.querySelector("#task-run-timeline"),
   approvals: document.querySelector("#task-approval-list"),
   refreshButton: document.querySelector("#task-refresh-button"),
   noteForm: document.querySelector("#task-note-form"),
@@ -149,6 +151,32 @@ function renderContext(items) {
   });
 }
 
+function renderLatestRun(run) {
+  el.latestRun.replaceChildren();
+  el.runTimeline.replaceChildren();
+  if (!run) {
+    setText(el.latestRun, "No run has been recorded yet.");
+    return;
+  }
+  const status = makeRecord("strong", "task-latest-run-status", run.status.replaceAll("_", " "));
+  const attempt = makeRecord("span", "task-record-meta", "Attempt " + run.attempt);
+  el.latestRun.append(status, attempt);
+  const milestones = [["Created", run.created_at], ["Started", run.started_at], ["Ended", run.ended_at]];
+  for (const [label, timestamp] of milestones) {
+    if (!timestamp) continue;
+    const item = document.createElement("li");
+    item.className = "task-run-milestone";
+    item.append(makeRecord("strong", "task-record-heading", label), makeRecord("time", "task-record-meta", formatDate(timestamp)));
+    el.runTimeline.append(item);
+  }
+  const details = [];
+  if (run.provider_key) details.push("Provider: " + run.provider_key);
+  if (run.model) details.push("Model: " + run.model);
+  if (run.error_code) details.push("Error code: " + run.error_code);
+  if (run.exit_code !== null && run.exit_code !== undefined) details.push("Exit code: " + run.exit_code);
+  if (details.length) el.latestRun.append(makeRecord("p", "task-record-content", details.join(" · ")));
+}
+
 function renderRuns(runs) {
   renderRecords(el.runs, runs.slice(0, 15), "No run records. Saving a task does not start a run.", (run) => {
     const item = document.createElement("li");
@@ -203,6 +231,7 @@ async function loadDetail() {
     renderContext(context);
     renderRuns(runs);
     const latestRun = runs[0] || null;
+    renderLatestRun(latestRun);
     const activeRunStates = new Set([
       "created", "starting", "planning", "awaiting_approval", "running",
       "paused", "cancelling", "recovery_required",
