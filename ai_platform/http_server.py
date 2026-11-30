@@ -31,6 +31,7 @@ from . import git_service
 from .workspaces import WorkspaceService
 from .checkpoints import CheckpointService
 from .checkpoint_restore import CheckpointRestoreService
+from .opencode_runtime_manager import OpenCodeRuntimeManager
 
 PROJECT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})(?:/(files|file|open))?$")
 FILE_STAT_ROUTE = re.compile(r"^/api/projects/([0-9a-f]{32})/file/stat$")
@@ -93,6 +94,7 @@ class PlatformHTTPServer(ThreadingHTTPServer):
         workspaces: WorkspaceService,
         checkpoints: CheckpointService,
         checkpoint_restore: CheckpointRestoreService,
+        runtime_manager: OpenCodeRuntimeManager,
         lock_fd: int,
     ) -> None:
         self.config = config
@@ -105,6 +107,7 @@ class PlatformHTTPServer(ThreadingHTTPServer):
         self.workspaces = workspaces
         self.checkpoints = checkpoints
         self.checkpoint_restore = checkpoint_restore
+        self.runtime_manager = runtime_manager
         self._lock_fd = lock_fd
         self._stop_lock = threading.Lock()
         self._serve_started = threading.Event()
@@ -120,6 +123,7 @@ class PlatformHTTPServer(ThreadingHTTPServer):
             if self._stopped:
                 return
             self._stopped = True
+        self.runtime_manager.close_all()
         self.event_hub.close()
         if self._serve_started.is_set():
             self.shutdown()
@@ -1072,6 +1076,7 @@ def create_server(config: Config) -> PlatformHTTPServer:
         )
         checkpoints = CheckpointService(projects, database, config, event_hub)
         checkpoint_restore = CheckpointRestoreService(projects, database, config, checkpoints)
+        runtime_manager = OpenCodeRuntimeManager()
         return PlatformHTTPServer(
             (config.HOST, config.port),
             config,
@@ -1084,6 +1089,7 @@ def create_server(config: Config) -> PlatformHTTPServer:
             workspaces,
             checkpoints,
             checkpoint_restore,
+            runtime_manager,
             lock_fd,
         )
     except BaseException:
