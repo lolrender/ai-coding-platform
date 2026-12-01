@@ -404,7 +404,7 @@ async function loadProjects() {
 async function selectProject(project, markOpened) {
   hideError();
   taskPanel.closeView();
-  clearOpenDocuments();
+  if (!clearOpenDocuments()) return;
   state.selectedProject = project;
   state.currentDir = "";
   state.currentFile = null;
@@ -609,14 +609,19 @@ function renderDocumentTabs() {
   }
 }
 
-function clearOpenDocuments() {
+function clearOpenDocuments(confirmDiscard = true) {
+  if (confirmDiscard && state.openFiles.some((doc) => doc.dirty) &&
+      !window.confirm("This project has open files with unsaved changes. Discard those edits and switch projects?")) {
+    return false;
+  }
   state.openFiles = [];
   state.activeDocument = null;
   renderDocumentTabs();
+  return true;
 }
 
 function activateDocument(doc) {
-  if (!doc || !state.openFiles.includes(doc)) return;
+  if (state.saving || !doc || !state.openFiles.includes(doc)) return;
   captureActiveDocument();
   taskPanel.closeView();
   state.activeDocument = doc;
@@ -657,7 +662,7 @@ function activateDocument(doc) {
 }
 
 function closeDocument(doc) {
-  if (!doc || !state.openFiles.includes(doc)) return;
+  if (state.saving || !doc || !state.openFiles.includes(doc)) return;
   if (doc === state.activeDocument) captureActiveDocument();
   if (doc.dirty && !window.confirm("This file has unsaved changes. Close it and discard those edits?")) return;
   const index = state.openFiles.indexOf(doc);
@@ -748,16 +753,19 @@ function resetViewer() {
   state.selectedCheckpoint = null;
   state.restoreDiscovery = null;
   state.restoreFinal = null;
+  captureActiveDocument();
+  state.activeDocument = null;
   el.fileContent.hidden = true;
   el.fileContent.textContent = "";
   if (el.editorHost) el.editorHost.hidden = true;
   if (state.editor) {
+    state.saving = true;
     try { state.editor.setValue(""); } catch {}
+    state.saving = false;
   }
   el.viewerNote.hidden = true;
   el.welcomePanel.hidden = false;
   state.currentFile = null;
-  state.activeDocument = null;
   renderDocumentTabs();
   state.dirty = false;
   state.fileInfo = null;
@@ -771,7 +779,7 @@ function resetViewer() {
 
 function clearSelection() {
   taskPanel.reset();
-  clearOpenDocuments();
+  clearOpenDocuments(false);
   state.selectedProject = null;
   state.currentDir = "";
   state.currentFile = null;
