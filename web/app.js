@@ -575,7 +575,21 @@ function renderDocumentTabs() {
     activate.type = "button";
     activate.className = "editor-tab-activate";
     activate.title = doc.path;
+    activate.setAttribute("role", "tab");
+    activate.setAttribute("aria-selected", doc === state.activeDocument ? "true" : "false");
+    activate.tabIndex = doc === state.activeDocument ? 0 : -1;
     activate.addEventListener("click", () => activateDocument(doc));
+    activate.addEventListener("keydown", (event) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const tabs = Array.from(list.querySelectorAll(".editor-tab-activate"));
+      const current = tabs.indexOf(activate);
+      const nextIndex = event.key === "Home" ? 0
+        : event.key === "End" ? tabs.length - 1
+        : (current + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+      tabs[nextIndex]?.focus();
+      tabs[nextIndex]?.click();
+    });
     const dot = document.createElement("span");
     dot.className = "editor-tab-dot";
     dot.setAttribute("aria-hidden", "true");
@@ -1559,6 +1573,44 @@ if (el.conflictOverwrite) {
 }
 if (el.conflictCancel) {
   el.conflictCancel.addEventListener("click", () => hideConflict());
+}
+
+function moveActiveDocument(delta) {
+  const current = state.openFiles.indexOf(state.activeDocument);
+  const next = current + delta;
+  if (current < 0 || next < 0 || next >= state.openFiles.length) return;
+  const [doc] = state.openFiles.splice(current, 1);
+  state.openFiles.splice(next, 0, doc);
+  renderDocumentTabs();
+  document.querySelectorAll("#editor-tab-list .editor-tab-activate")[next]?.focus();
+}
+
+document.addEventListener("keydown", (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+  const key = event.key.toLowerCase();
+  if (key === "s") {
+    if (!state.activeDocument || !state.dirty || state.saving) return;
+    event.preventDefault();
+    void doSave();
+    return;
+  }
+  if (key === "w" && state.activeDocument) {
+    event.preventDefault();
+    closeDocument(state.activeDocument);
+    return;
+  }
+  if (key === "tab" && state.openFiles.length > 1) {
+    event.preventDefault();
+    const current = state.openFiles.indexOf(state.activeDocument);
+    const delta = event.shiftKey ? -1 : 1;
+    const next = (current + delta + state.openFiles.length) % state.openFiles.length;
+    activateDocument(state.openFiles[next]);
+    return;
+  }
+  if ((key === "arrowleft" || key === "arrowright") && event.shiftKey && state.activeDocument) {
+    event.preventDefault();
+    moveActiveDocument(key === "arrowleft" ? -1 : 1);
+  }
 }
 
 function initWorkspaceViewSwitcher() {
