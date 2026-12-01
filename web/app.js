@@ -569,6 +569,7 @@ function renderDocumentTabs() {
   for (const doc of state.openFiles) {
     const tab = document.createElement("div");
     tab.className = "editor-tab";
+    tab.setAttribute("role", "presentation");
     tab.classList.toggle("active", doc === state.activeDocument);
     if (doc === state.activeDocument) tab.setAttribute("aria-current", "page");
     const activate = document.createElement("button");
@@ -1611,7 +1612,7 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     moveActiveDocument(key === "arrowleft" ? -1 : 1);
   }
-}
+});
 
 function initWorkspaceViewSwitcher() {
   const tabs = Array.from(document.querySelectorAll("[data-workspace-view]"));
