@@ -317,3 +317,14 @@
     grid-column: 1; grid-row: 2 / 4;
   }
 }
+
+/* Real multi-document editor tabs. */
+#app-view .editor-tab-list { display:flex; min-width:0; flex:1; overflow-x:auto; align-items:stretch; }
+#app-view .editor-tab { min-width:0; max-width:260px; padding:0; gap:0; }
+#app-view .editor-tab.active { border-top-color:var(--accent); }
+#app-view .editor-tab-activate { display:flex; min-width:0; flex:1; align-items:center; gap:.5rem; padding:0 .65rem; color:inherit; background:transparent; border:0; text-align:left; cursor:pointer; }
+#app-view .editor-tab-activate:hover { background:var(--surface-2); }
+#app-view .editor-tab-close { width:28px; flex:none; color:var(--muted); background:transparent; border:0; border-radius:4px; cursor:pointer; font-size:1rem; }
+#app-view .editor-tab-close:hover { color:var(--text); background:var(--surface-2); }
+#app-view .editor-tab-dirty { color:var(--warn-text); font-size:.7rem; }
+#app-view .editor-tabs-empty { align-self:center; padding:0 .9rem; color:var(--faint); font-size:.7rem; }
