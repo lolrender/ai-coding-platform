@@ -72,6 +72,8 @@ const state = {
   selectedProject: null,
   currentDir: "",
   currentFile: null,
+  openFiles: [],
+  activeDocument: null,
   entries: [],
   truncated: false,
   preview: null,
@@ -168,10 +170,13 @@ function initEditor() {
     });
     state.editorAvailable = true;
     state.editor.on("change", () => {
-      if (state.saving) return;
-      const isDirty = state.editor.getValue() !== (state.fileInfo ? state.fileInfo.loadedContent : "");
-      state.dirty = isDirty;
+      if (state.saving || !state.activeDocument) return;
+      const content = state.editor.getValue();
+      state.activeDocument.content = content;
+      state.activeDocument.dirty = content !== state.activeDocument.fileInfo.loadedContent;
+      state.dirty = state.activeDocument.dirty;
       updateDirtyState();
+      renderDocumentTabs();
     });
   } catch {
     state.editorAvailable = false;
@@ -399,6 +404,7 @@ async function loadProjects() {
 async function selectProject(project, markOpened) {
   hideError();
   taskPanel.closeView();
+  clearOpenDocuments();
   state.selectedProject = project;
   state.currentDir = "";
   state.currentFile = null;
@@ -545,47 +551,166 @@ function renderFiles() {
   }
 }
 
-function updateDocumentTab(path) {
-  if (!el.currentDocumentTab || !el.documentLanguage) return;
-  if (!path) {
-    el.currentDocumentTab.textContent = "Workspace overview";
-    el.documentLanguage.textContent = "HOME";
-    return;
+function captureActiveDocument() {
+  if (!state.activeDocument) return;
+  if (state.editor && state.editorAvailable && state.fileInfo && state.fileInfo.editable) {
+    state.activeDocument.content = state.editor.getValue();
+    state.activeDocument.dirty = state.activeDocument.content !== state.activeDocument.fileInfo.loadedContent;
   }
-  const name = path.split("/").pop() || path;
-  const extension = name.includes(".") ? name.split(".").pop().toUpperCase() : "TEXT";
-  el.currentDocumentTab.textContent = name;
-  el.documentLanguage.textContent = extension.slice(0, 8);
+  state.activeDocument.fileInfo = state.fileInfo;
+  state.activeDocument.lastStat = state.lastStat;
+  state.activeDocument.lastNotifiedStatSha = state.lastNotifiedStatSha;
+}
+
+function renderDocumentTabs() {
+  const list = document.querySelector("#editor-tab-list");
+  if (!list) return;
+  list.replaceChildren();
+  for (const doc of state.openFiles) {
+    const tab = document.createElement("div");
+    tab.className = "editor-tab";
+    tab.classList.toggle("active", doc === state.activeDocument);
+    if (doc === state.activeDocument) tab.setAttribute("aria-current", "page");
+    const activate = document.createElement("button");
+    activate.type = "button";
+    activate.className = "editor-tab-activate";
+    activate.title = doc.path;
+    activate.addEventListener("click", () => activateDocument(doc));
+    const dot = document.createElement("span");
+    dot.className = "editor-tab-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const name = document.createElement("span");
+    name.className = "editor-tab-name";
+    name.textContent = doc.path.split("/").pop() || doc.path;
+    const language = document.createElement("span");
+    language.className = "editor-tab-language";
+    const extension = doc.path.includes(".") ? doc.path.split(".").pop().toUpperCase() : "TEXT";
+    language.textContent = extension.slice(0, 8);
+    const dirty = document.createElement("span");
+    dirty.className = "editor-tab-dirty";
+    dirty.textContent = doc.dirty ? "●" : "";
+    dirty.setAttribute("aria-label", doc.dirty ? "Unsaved changes" : "Saved");
+    activate.append(dot, name, language, dirty);
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "editor-tab-close";
+    close.textContent = "×";
+    close.setAttribute("aria-label", "Close " + doc.path);
+    close.title = "Close tab";
+    close.addEventListener("click", () => closeDocument(doc));
+    tab.append(activate, close);
+    list.append(tab);
+  }
+  if (state.openFiles.length === 0) {
+    const empty = document.createElement("span");
+    empty.className = "editor-tabs-empty";
+    empty.textContent = "No files open";
+    list.append(empty);
+  }
+}
+
+function clearOpenDocuments() {
+  state.openFiles = [];
+  state.activeDocument = null;
+  renderDocumentTabs();
+}
+
+function activateDocument(doc) {
+  if (!doc || !state.openFiles.includes(doc)) return;
+  captureActiveDocument();
+  taskPanel.closeView();
+  state.activeDocument = doc;
+  state.currentFile = doc.path;
+  state.fileInfo = doc.fileInfo;
+  state.dirty = !!doc.dirty;
+  state.lastStat = doc.lastStat || null;
+  state.lastNotifiedStatSha = doc.lastNotifiedStatSha || null;
+  hideConflict();
+  renderFiles();
+  el.viewerProject.textContent = state.selectedProject ? state.selectedProject.name : "No project selected";
+  el.viewerTitle.textContent = doc.path;
+  el.viewerMeta.textContent = formatSize(doc.fileInfo.size);
+  el.welcomePanel.hidden = true;
+  if (state.editorAvailable && state.editor && doc.fileInfo.editable) {
+    el.editorHost.hidden = false;
+    el.fileContent.hidden = true;
+    setEditorMode(doc.path);
+    state.saving = true;
+    state.editor.setValue(doc.content || "");
+    state.saving = false;
+  } else {
+    el.editorHost.hidden = true;
+    el.fileContent.hidden = false;
+    el.fileContent.textContent = doc.content || "";
+  }
+  el.viewerNote.hidden = !!doc.content;
+  if (!doc.content) {
+    el.viewerNote.textContent = state.editorAvailable ? "This file is empty." : "CodeMirror unavailable. Showing read-only content.";
+    el.viewerNote.hidden = false;
+  } else if (!state.editorAvailable) {
+    el.viewerNote.textContent = "CodeMirror unavailable. Showing read-only content.";
+    el.viewerNote.hidden = false;
+  }
+  renderDocumentTabs();
+  updateDirtyState();
+  startPolling();
+}
+
+function closeDocument(doc) {
+  if (!doc || !state.openFiles.includes(doc)) return;
+  if (doc === state.activeDocument) captureActiveDocument();
+  if (doc.dirty && !window.confirm("This file has unsaved changes. Close it and discard those edits?")) return;
+  const index = state.openFiles.indexOf(doc);
+  state.openFiles.splice(index, 1);
+  if (doc === state.activeDocument) {
+    state.activeDocument = null;
+    state.fileInfo = null;
+    state.currentFile = null;
+    const next = state.openFiles[Math.min(index, state.openFiles.length - 1)];
+    if (next) {
+      activateDocument(next);
+    } else {
+      state.dirty = false;
+      state.lastStat = null;
+      state.lastNotifiedStatSha = null;
+      stopPolling();
+      if (state.editor) {
+        state.saving = true;
+        state.editor.setValue("");
+        state.saving = false;
+      }
+      el.editorHost.hidden = true;
+      el.fileContent.hidden = true;
+      el.welcomePanel.hidden = false;
+      el.viewerTitle.textContent = "Choose a file";
+      el.viewerMeta.textContent = "";
+      updateDirtyState();
+    }
+  }
+  renderDocumentTabs();
 }
 
 async function openFile(path) {
   hideError();
-  if (!state.selectedProject) {
+  if (!state.selectedProject) return;
+  const existing = state.openFiles.find((doc) => doc.projectId === state.selectedProject.id && doc.path === path);
+  if (existing) {
+    activateDocument(existing);
     return;
   }
   try {
-    const project = state.selectedProject;
-    if (state.dirty && !window.confirm("You have unsaved changes. Discard them and open another file?")) {
-      return;
-    }
     taskPanel.closeView();
     state.pollToken += 1;
     const token = state.pollToken;
+    const project = state.selectedProject;
     initEditor();
     let stat = null;
     try {
       stat = await api("GET", `/api/projects/${project.id}/file/stat?path=${encodeURIComponent(path)}`);
     } catch {}
-    const data = await api(
-      "GET",
-      `/api/projects/${project.id}/file?path=${encodeURIComponent(path)}`,
-    );
-    if (token !== state.pollToken) return;
-    state.currentFile = data.path;
-    updateDocumentTab(data.path);
-    state.lastStat = stat;
-    state.lastNotifiedStatSha = stat && stat.sha256 ? stat.sha256 : null;
-    state.fileInfo = {
+    const data = await api("GET", `/api/projects/${project.id}/file?path=${encodeURIComponent(path)}`);
+    if (token !== state.pollToken || !state.selectedProject || state.selectedProject.id !== project.id) return;
+    const fileInfo = {
       path: data.path,
       content: data.content,
       loadedContent: data.content,
@@ -593,43 +718,17 @@ async function openFile(path) {
       editable: stat ? !!stat.editable : true,
       size: data.size,
     };
-    state.dirty = false;
-    hideConflict();
-    renderFiles();
-    el.viewerProject.textContent = project.name;
-    el.viewerTitle.textContent = data.path;
-    el.viewerMeta.textContent = formatSize(data.size);
-    el.welcomePanel.hidden = true;
-    if (state.editorAvailable && state.editor && state.fileInfo.editable) {
-      el.editorHost.hidden = false;
-      el.fileContent.hidden = true;
-      setEditorMode(data.path);
-      state.saving = true;
-      state.editor.setValue(data.content || "");
-      state.saving = false;
-      el.viewerNote.hidden = (data.content || "").length > 0;
-      if ((data.content || "").length === 0) {
-        el.viewerNote.textContent = "This file is empty.";
-        el.viewerNote.hidden = false;
-      } else {
-        el.viewerNote.hidden = true;
-      }
-    } else {
-      el.editorHost.hidden = true;
-      el.fileContent.hidden = false;
-      el.fileContent.textContent = data.content || "";
-      el.viewerNote.hidden = (data.content || "").length > 0;
-      if ((data.content || "").length === 0) {
-        el.viewerNote.textContent = state.editorAvailable ? "This file is empty." : "Editor unavailable. Read-only view.";
-        el.viewerNote.hidden = false;
-      } else if (!state.editorAvailable) {
-        el.viewerNote.textContent = "CodeMirror unavailable. Showing read-only content.";
-        el.viewerNote.hidden = false;
-      } else {
-        el.viewerNote.hidden = true;
-      }
-    }
-    updateDirtyState();
+    const doc = {
+      projectId: project.id,
+      path: data.path,
+      content: data.content || "",
+      dirty: false,
+      fileInfo,
+      lastStat: stat,
+      lastNotifiedStatSha: stat && stat.sha256 ? stat.sha256 : null,
+    };
+    state.openFiles.push(doc);
+    activateDocument(doc);
   } catch (error) {
     showError(error);
   }
@@ -658,7 +757,8 @@ function resetViewer() {
   el.viewerNote.hidden = true;
   el.welcomePanel.hidden = false;
   state.currentFile = null;
-  updateDocumentTab(null);
+  state.activeDocument = null;
+  renderDocumentTabs();
   state.dirty = false;
   state.fileInfo = null;
   state.lastStat = null;
@@ -671,6 +771,7 @@ function resetViewer() {
 
 function clearSelection() {
   taskPanel.reset();
+  clearOpenDocuments();
   state.selectedProject = null;
   state.currentDir = "";
   state.currentFile = null;
@@ -1316,9 +1417,12 @@ async function doSave() {
       { content, base_sha256: baseSha },
     );
     state.fileInfo.loadedContent = content;
+    if (state.activeDocument) { state.activeDocument.content = content; state.activeDocument.dirty = false; }
     state.fileInfo.sha256 = res.sha256;
     state.fileInfo.size = res.size;
     state.dirty = false;
+    if (state.activeDocument) state.activeDocument.dirty = false;
+    renderDocumentTabs();
     state.lastStat = { sha256: res.sha256, size: res.size, mtime_ns: res.mtime_ns, path: res.path };
     state.lastNotifiedStatSha = res.sha256;
     hideConflict();
@@ -1365,9 +1469,12 @@ async function overwriteCurrentFile() {
       { content, base_sha256: baseSha, resolution: "overwrite" },
     );
     state.fileInfo.loadedContent = content;
+    if (state.activeDocument) { state.activeDocument.content = content; state.activeDocument.dirty = false; }
     state.fileInfo.sha256 = res.sha256;
     state.fileInfo.size = res.size;
     state.dirty = false;
+    if (state.activeDocument) state.activeDocument.dirty = false;
+    renderDocumentTabs();
     state.lastStat = { sha256: res.sha256, size: res.size, mtime_ns: res.mtime_ns, path: res.path };
     state.lastNotifiedStatSha = res.sha256;
     hideConflict();
@@ -1413,6 +1520,7 @@ async function reloadCurrentFile(discard) {
     if (!state.fileInfo || state.currentFile !== path) return;
     state.fileInfo.content = data.content;
     state.fileInfo.loadedContent = data.content;
+    if (state.activeDocument) { state.activeDocument.content = data.content || ""; state.activeDocument.dirty = false; }
     state.fileInfo.sha256 = stat && stat.sha256 ? stat.sha256 : null;
     state.lastStat = stat;
     state.lastNotifiedStatSha = stat && stat.sha256 ? stat.sha256 : null;
@@ -1424,6 +1532,7 @@ async function reloadCurrentFile(discard) {
       el.fileContent.textContent = data.content || "";
     }
     state.dirty = false;
+    renderDocumentTabs();
     el.viewerMeta.textContent = formatSize(data.size);
     updateDirtyState();
   } catch (error) {
